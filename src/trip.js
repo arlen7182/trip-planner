@@ -204,12 +204,12 @@ function bindShell() {
   $('#addLodge').onclick = () => openLodgeDialog();
   $('#addPool').onclick = () => openItemDialog(null, -1);
   $('#poolList').addEventListener('click', (e) => {
-    if (e.target.closest('a')) return;
+    if (e.target.closest('a, input')) return;
     const card = e.target.closest('.item-card');
     if (card) openItemDialog(state.items.find((i) => i.id === card.dataset.id));
   });
   $('#lodgeList').addEventListener('click', (e) => {
-    if (e.target.closest('a')) return;
+    if (e.target.closest('a, input')) return;
     const card = e.target.closest('[data-lodge]');
     if (card) openLodgeDialog(state.lodgings.find((l) => l.id === card.dataset.lodge));
   });
@@ -221,7 +221,7 @@ function bindShell() {
 
   // 看板：點卡片編輯、點新增
   $('#board').addEventListener('click', (e) => {
-    if (e.target.closest('a')) return;
+    if (e.target.closest('a, input')) return;
     const add = e.target.closest('.add-item');
     if (add) return openItemDialog(null, Number(add.dataset.day));
     const card = e.target.closest('.item-card');
@@ -240,6 +240,28 @@ function bindShell() {
     if (!b) return;
     state.mapFilter = b.dataset.filter === 'all' ? 'all' : Number(b.dataset.filter);
     renderMap(true);
+  });
+
+  // 卡片右邊的時間直接修改
+  const saveTime = (input) => {
+    const id = input.closest('.item-card')?.dataset.id;
+    const it = state.items.find((i) => i.id === id);
+    if (!it || (it.time || '') === input.value) return;
+    it.time = input.value;
+    store.update(tripId, 'items', id, { time: input.value });
+  };
+  app.addEventListener('change', (e) => {
+    if (e.target.matches?.('.item-time-input')) saveTime(e.target);
+  });
+  app.addEventListener('focusout', (e) => {
+    if (!e.target.matches?.('.item-time-input')) return;
+    saveTime(e.target);
+    setTimeout(() => {
+      if (state.pendingRender && !editingTime()) {
+        state.pendingRender = false;
+        renderBoard();
+      }
+    }, 0);
   });
 
   bindItemDialog();
@@ -312,10 +334,12 @@ function renderAll() {
   renderHeader();
   renderDates();
   renderLodges();
-  if (state.dragging) state.pendingRender = true;
+  if (state.dragging || editingTime()) state.pendingRender = true;
   else renderBoard();
   if (map) renderMap(false);
 }
+
+const editingTime = () => document.activeElement?.classList?.contains('item-time-input');
 
 function renderHeader() {
   const t = state.trip;
@@ -435,8 +459,8 @@ function cardHTML(it) {
   return `
     <div class="item-card" data-id="${esc(it.id)}">
       <div class="item-top">
-        ${it.time ? `<span class="item-time">${esc(it.time)}</span>` : ''}
         <span class="item-title">${esc(it.title || '未命名')}</span>
+        <input class="item-time-input" type="time" required value="${esc(it.time || '')}" aria-label="時間" />
       </div>
       ${locLine(it, 'item-addr')}
       ${it.note ? `<div class="item-note">${esc(it.note)}</div>` : ''}
@@ -451,7 +475,7 @@ function setupSortable() {
     Sortable.create(el, {
       group: 'items',
       animation: 160,
-      filter: 'a, .pool-empty',
+      filter: 'a, input, .pool-empty',
       preventOnFilter: false,
       ghostClass: 'drag-ghost',
       chosenClass: 'drag-chosen',
