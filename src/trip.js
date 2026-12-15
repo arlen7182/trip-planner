@@ -599,9 +599,7 @@ function renderMap(fit) {
   for (const d of days) {
     const pts = (groups.get(d) || []).filter((i) => i.lat != null && i.lng != null);
     const color = dayColor(d);
-    if (d >= 0 && pts.length > 1) {
-      L.polyline(pts.map((p) => [p.lat, p.lng]), { color, weight: 3, opacity: 0.7, dashArray: '6 6' }).addTo(mapLayer);
-    }
+    if (d >= 0) drawRoute(d, pts, color);
     pts.forEach((p, i) => {
       const label = d < 0 ? '?' : String(i + 1);
       const icon = L.divIcon({
@@ -629,7 +627,9 @@ function renderMap(fit) {
     if (l.lat == null) continue;
     const ci = Number(l.checkIn ?? 0);
     const co = Number(l.checkOut ?? ci + 1);
-    if (state.mapFilter !== 'all' && !(state.mapFilter >= ci && state.mapFilter < co)) continue;
+    // 只看某一天時，顯示前一晚和當晚的住宿
+    const f2 = state.mapFilter;
+    if (f2 !== 'all' && !((f2 >= ci && f2 < co) || (f2 - 1 >= ci && f2 - 1 < co))) continue;
     const icon = L.divIcon({ className: 'pin-wrap', html: '<div class="pin lodge"><span>🏠</span></div>', iconSize: [34, 40], iconAnchor: [17, 38], popupAnchor: [0, -34] });
     L.marker([l.lat, l.lng], { icon, zIndexOffset: 500 })
       .bindPopup(
@@ -646,6 +646,41 @@ function renderMap(fit) {
   if (fit && bounds.length && state.view === 'map') {
     map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
     mapFittedOnce = true;
+  }
+}
+
+/** 當晚住宿（有座標的第一筆） */
+function stayPoint(night) {
+  if (night < 0) return null;
+  return lodgingsForNight(night).find((l) => l.lat != null && l.lng != null) || null;
+}
+
+/** 某一天的路線：前一晚住宿 → 景點依序 → 當晚住宿，每段中間畫箭頭 */
+function drawRoute(d, pts, color) {
+  const route = [];
+  const from = stayPoint(d - 1);
+  const to = stayPoint(d);
+  if (from) route.push([from.lat, from.lng]);
+  pts.forEach((p) => route.push([p.lat, p.lng]));
+  if (to) route.push([to.lat, to.lng]);
+  // 去掉連續重複的點
+  const path = route.filter((pt, i) => i === 0 || pt[0] !== route[i - 1][0] || pt[1] !== route[i - 1][1]);
+  if (path.length < 2) return;
+  L.polyline(path, { color, weight: 4, opacity: 0.75 }).addTo(mapLayer);
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = map.project(L.latLng(path[i]), 10);
+    const b = map.project(L.latLng(path[i + 1]), 10);
+    const deg = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+    // 放在 45% 的位置，來回同一段路時兩個箭頭才不會疊在一起
+    const t = 0.45;
+    const mid = L.latLng(path[i][0] + (path[i + 1][0] - path[i][0]) * t, path[i][1] + (path[i + 1][1] - path[i][1]) * t);
+    const icon = L.divIcon({
+      className: 'arrow-wrap',
+      html: `<svg class="route-arrow" viewBox="0 0 20 20" style="transform:rotate(${deg}deg)"><path d="M4 3 L17 10 L4 17 L7 10 Z" fill="${color}" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>`,
+      iconSize: [26, 26],
+      iconAnchor: [13, 13],
+    });
+    L.marker(mid, { icon, interactive: false, keyboard: false }).addTo(mapLayer);
   }
 }
 

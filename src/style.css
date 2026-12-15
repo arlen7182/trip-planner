@@ -338,3 +338,7 @@ body[data-view='map'] .map-wrap { display: flex; }
 .item-time-input:hover { border-color: var(--line); }
 .item-time-input:focus { background: #fff; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); color: var(--text); }
 .is-mobile .item-time-input { font-size: 16px; width: 70px; }
+
+/* 地圖路線箭頭 */
+.arrow-wrap { background: none; border: 0; }
+.route-arrow { width: 26px; height: 26px; display: block; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.3)); }
