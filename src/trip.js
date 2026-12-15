@@ -100,6 +100,7 @@ function start() {
     </div>
 
     <button class="fab mobile-only" id="fab" aria-label="新增">＋</button>
+    <a class="admin-link" href="./index.html">⚙️ 前往後台</a>
 
     <nav class="tabbar mobile-only">
       <button data-view="board"><span>📋</span>看板</button>

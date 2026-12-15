@@ -342,3 +342,13 @@ body[data-view='map'] .map-wrap { display: flex; }
 /* 地圖路線箭頭 */
 .arrow-wrap { background: none; border: 0; }
 .route-arrow { width: 26px; height: 26px; display: block; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.3)); }
+
+/* 左下角：前往後台 */
+.admin-link {
+  position: fixed; left: 16px; bottom: 16px; z-index: 600;
+  background: #fff; color: var(--text); text-decoration: none; font-size: 13px;
+  padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); box-shadow: var(--shadow);
+}
+.admin-link:hover { background: #f3f4f6; }
+.is-desktop .sidebar { padding-bottom: 64px; }
+.is-mobile .admin-link { bottom: calc(var(--tab-h) + 22px + env(safe-area-inset-bottom)); left: 12px; padding: 7px 12px; }
