@@ -6,6 +6,7 @@ import { store } from './store.js';
 import {
   initDevice, isMobile, esc, toast, copyText, demoBanner, geocode,
   tripDays, dayLabel, nightLabel, tripDateSummary, dayColor, parseDate, addDays, toISO, daysBetween,
+  googleMapsUrl, parseMapLink, isUrl,
 } from './common.js';
 
 const app = document.getElementById('app');
@@ -26,6 +27,7 @@ demoBanner();
 initDevice(() => {
   if (!isMobile() && (state.view === 'stay' || state.view === 'dates')) state.view = 'board';
   applyView();
+  renderAll();
 });
 
 if (!tripId) {
@@ -52,6 +54,15 @@ function start() {
 
     <div class="trip-layout">
       <aside class="sidebar">
+        <section class="panel desktop-only" id="poolPanel" style="--c:${dayColor(-1)}">
+          <div class="panel-head">
+            <h3>📍 景點清單</h3>
+            <button class="btn small primary" id="addPool">＋ 新增景點</button>
+          </div>
+          <p class="hint">想去的地方先加在這裡，再拖到右邊的某一天。</p>
+          <div class="col-list pool-list" id="poolList" data-day="-1"></div>
+        </section>
+
         <section class="panel" id="datePanel">
           <h3>📅 日期</h3>
           <div class="seg date-mode">
@@ -191,7 +202,14 @@ function bindShell() {
   });
 
   $('#addLodge').onclick = () => openLodgeDialog();
+  $('#addPool').onclick = () => openItemDialog(null, -1);
+  $('#poolList').addEventListener('click', (e) => {
+    if (e.target.closest('a')) return;
+    const card = e.target.closest('.item-card');
+    if (card) openItemDialog(state.items.find((i) => i.id === card.dataset.id));
+  });
   $('#lodgeList').addEventListener('click', (e) => {
+    if (e.target.closest('a')) return;
     const card = e.target.closest('[data-lodge]');
     if (card) openLodgeDialog(state.lodgings.find((l) => l.id === card.dataset.lodge));
   });
@@ -203,6 +221,7 @@ function bindShell() {
 
   // 看板：點卡片編輯、點新增
   $('#board').addEventListener('click', (e) => {
+    if (e.target.closest('a')) return;
     const add = e.target.closest('.add-item');
     if (add) return openItemDialog(null, Number(add.dataset.day));
     const card = e.target.closest('.item-card');
@@ -345,8 +364,8 @@ function renderLodges() {
       <div class="lodge-card" data-lodge="${esc(l.id)}">
         <div class="lodge-name">🏠 ${esc(l.name || '未命名住宿')}</div>
         <div class="lodge-dates">${esc(nightLabel(t, ci))} 入住 → ${esc(t.dateMode === 'fixed' ? nightLabel(t, co) : out)} 退房・${nights} 晚</div>
-        ${l.address ? `<div class="lodge-addr muted">📍 ${esc(shortAddr(l.address))}</div>` : ''}
-        ${l.lat == null ? '<div class="lodge-addr warn">尚未設定地點</div>' : ''}
+        ${locLine(l, 'lodge-addr muted')}
+        ${l.lat == null && !l.mapUrl ? '<div class="lodge-addr warn">尚未設定地點</div>' : ''}
       </div>`;
     })
     .join('');
@@ -368,7 +387,7 @@ function renderBoard() {
 
   const cols = [];
   for (let d = 0; d < n; d++) cols.push(d);
-  cols.push(-1);
+  if (isMobile()) cols.push(-1); // 電腦版的「待安排」放在左邊的景點清單
 
   board.innerHTML = cols
     .map((d) => {
@@ -391,12 +410,25 @@ function renderBoard() {
     .join('');
   board.scrollLeft = scrollLeft;
 
+  const pool = groups.get(-1);
+  app.querySelector('#poolList').innerHTML = pool.length
+    ? pool.map(cardHTML).join('')
+    : '<p class="muted empty pool-empty">還沒有景點</p>';
+
   // 手機版跳到某天的按鈕
   app.querySelector('#dayJump').innerHTML = cols
     .map((d) => `<button data-day="${d}" style="--c:${dayColor(d)}">${d < 0 ? '待安排' : `D${d + 1}`}</button>`)
     .join('');
 
   setupSortable();
+}
+
+/** 地點那一行：名稱 + 可點的 Google 地圖連結 */
+function locLine(p, cls) {
+  const url = googleMapsUrl(p);
+  const name = p.address && !isUrl(p.address) ? shortAddr(p.address) : '';
+  if (!url && !name) return '';
+  return `<div class="${cls}">📍 ${esc(name)}${url ? ` <a class="gmap" href="${esc(url)}" target="_blank" rel="noopener">Google 地圖 ↗</a>` : ''}</div>`;
 }
 
 function cardHTML(it) {
@@ -406,20 +438,21 @@ function cardHTML(it) {
         ${it.time ? `<span class="item-time">${esc(it.time)}</span>` : ''}
         <span class="item-title">${esc(it.title || '未命名')}</span>
       </div>
-      ${it.address ? `<div class="item-addr">📍 ${esc(shortAddr(it.address))}</div>` : ''}
+      ${locLine(it, 'item-addr')}
       ${it.note ? `<div class="item-note">${esc(it.note)}</div>` : ''}
     </div>`;
 }
 
 function setupSortable() {
   sortables.forEach((s) => s.destroy());
+  sortables = [];
+  if (isMobile()) return; // 拖曳只在電腦版
   sortables = [...app.querySelectorAll('.col-list')].map((el) =>
     Sortable.create(el, {
       group: 'items',
       animation: 160,
-      delay: 180,
-      delayOnTouchOnly: true,
-      touchStartThreshold: 6,
+      filter: 'a, .pool-empty',
+      preventOnFilter: false,
       ghostClass: 'drag-ghost',
       chosenClass: 'drag-chosen',
       dragClass: 'drag-active',
@@ -502,7 +535,7 @@ function renderMap(fit) {
     );
   }
   app.querySelector('#mapFilter').innerHTML =
-    chips.join('') + (noLoc ? `<span class="muted no-loc">${noLoc} 個活動還沒設定地點</span>` : '');
+    chips.join('') + (noLoc ? `<span class="muted no-loc">${noLoc} 個活動沒有座標，地圖上不顯示</span>` : '');
 
   mapLayer.clearLayers();
   const bounds = [];
@@ -529,7 +562,7 @@ function renderMap(fit) {
           `<div class="popup"><div class="popup-day" style="color:${color}">${esc(dl)}${p.time ? '・' + esc(p.time) : ''}</div>
            <b>${esc(p.title || '未命名')}</b>
            ${p.note ? `<p>${esc(p.note)}</p>` : ''}
-           ${p.address ? `<p class="muted">${esc(p.address)}</p>` : ''}
+           ${locLine(p, 'popup-loc')}
            <button class="btn small" data-edit-item="${esc(p.id)}">編輯</button></div>`,
         )
         .addTo(mapLayer);
@@ -548,7 +581,7 @@ function renderMap(fit) {
         `<div class="popup"><div class="popup-day">住宿・${esc(nightLabel(t, ci))} 起 ${co - ci} 晚</div>
          <b>${esc(l.name || '住宿')}</b>
          ${l.note ? `<p>${esc(l.note)}</p>` : ''}
-         ${l.address ? `<p class="muted">${esc(l.address)}</p>` : ''}
+         ${locLine(l, 'popup-loc')}
          <button class="btn small" data-edit-lodge="${esc(l.id)}">編輯</button></div>`,
       )
       .addTo(mapLayer);
@@ -567,9 +600,9 @@ function renderMap(fit) {
 function locationFieldHTML(prefix) {
   return `
     <div class="loc-field" id="${prefix}Loc">
-      <label>地點</label>
+      <label>地點 <span class="req">*必填</span></label>
       <div class="loc-search">
-        <input class="loc-q" placeholder="輸入地名、地址，或貼上 Google 地圖網址" />
+        <input class="loc-q" placeholder="輸入地名搜尋，或貼上 Google 地圖網址" />
         <button type="button" class="btn small loc-go">搜尋</button>
       </div>
       <ul class="loc-results"></ul>
@@ -578,51 +611,99 @@ function locationFieldHTML(prefix) {
 }
 
 function makeLocationField(root) {
-  let value = null; // {address, lat, lng}
+  let value = null; // {address, lat, lng, mapUrl}
   const q = root.querySelector('.loc-q');
   const results = root.querySelector('.loc-results');
   const current = root.querySelector('.loc-current');
 
   const show = () => {
-    current.innerHTML = value
-      ? `<span>📍 ${esc(value.address || `${value.lat.toFixed(5)}, ${value.lng.toFixed(5)}`)}</span><button type="button" class="link loc-clear">清除</button>`
-      : '<span class="muted">尚未設定地點（設定後會出現在地圖上）</span>';
+    root.classList.remove('invalid');
+    if (!value) {
+      current.innerHTML = '<span class="muted">尚未設定地點</span>';
+      return;
+    }
+    const name = value.address || (value.lat != null ? `${value.lat.toFixed(5)}, ${value.lng.toFixed(5)}` : 'Google 地圖連結');
+    const url = googleMapsUrl(value);
+    current.innerHTML = `
+      <div class="loc-picked">
+        <span class="loc-name">📍 ${esc(name)}</span>
+        ${url ? `<a class="gmap" href="${esc(url)}" target="_blank" rel="noopener">在 Google 地圖開啟 ↗</a>` : ''}
+        <button type="button" class="link loc-clear">清除</button>
+      </div>
+      ${value.lat == null ? '<div class="warn small-text">這個連結找不到座標，地圖上不會顯示標記。可以改貼瀏覽器網址列上的完整網址。</div>' : ''}`;
   };
 
-  const search = async () => {
+  const showResults = (list, mapUrl) => {
+    results.innerHTML = list
+      .map((r, i) => `<li><button type="button" data-i="${i}">${esc(r.name)}</button></li>`)
+      .join('');
+    results.onclick = (e) => {
+      const b = e.target.closest('button[data-i]');
+      if (!b) return;
+      const r = list[Number(b.dataset.i)];
+      value = { address: r.name, lat: r.lat, lng: r.lng, mapUrl: mapUrl || '' };
+      results.innerHTML = '';
+      q.value = '';
+      show();
+    };
+  };
+
+  /** 處理輸入框的文字。auto=true 時（按儲存）直接採用第一個結果 */
+  const resolve = async (auto = false) => {
     const text = q.value.trim();
     if (!text) return;
-    results.innerHTML = '<li class="muted">搜尋中…</li>';
-    try {
-      const list = await geocode(text);
-      if (!list.length) {
-        results.innerHTML = '<li class="muted">找不到，試試更完整的地址或英文/當地語言名稱</li>';
-        return;
+    const link = parseMapLink(text);
+    if (link) {
+      if (link.lat != null) {
+        value = { address: link.name, lat: link.lat, lng: link.lng, mapUrl: link.url };
+      } else if (link.name) {
+        // 網址裡只有地名：用地名找座標，找不到就只存連結
+        let list = [];
+        try {
+          list = await geocode(link.name);
+        } catch {}
+        if (list[0]) value = { address: link.name, lat: list[0].lat, lng: list[0].lng, mapUrl: link.url };
+        else value = { address: link.name, lat: null, lng: null, mapUrl: link.url };
+      } else {
+        value = { address: '', lat: null, lng: null, mapUrl: link.url };
       }
-      results.innerHTML = list
-        .map((r, i) => `<li><button type="button" data-i="${i}">${esc(r.name)}</button></li>`)
-        .join('');
-      results.onclick = (e) => {
-        const b = e.target.closest('button[data-i]');
-        if (!b) return;
-        const r = list[Number(b.dataset.i)];
-        value = { address: r.name.startsWith('座標') ? text : r.name, lat: r.lat, lng: r.lng };
-        results.innerHTML = '';
-        q.value = '';
-        show();
-      };
+      q.value = '';
+      results.innerHTML = '';
+      show();
+      return;
+    }
+    results.innerHTML = '<li class="muted">搜尋中…</li>';
+    let list;
+    try {
+      list = await geocode(text);
     } catch {
       results.innerHTML = '<li class="muted">搜尋失敗，請稍後再試</li>';
+      return;
+    }
+    if (!list.length) {
+      results.innerHTML = '<li class="muted">找不到這個地點，試試更完整的地址，或直接貼 Google 地圖網址</li>';
+      return;
+    }
+    if (auto || list.length === 1) {
+      const r = list[0];
+      value = { address: r.name.startsWith('座標') ? '' : r.name, lat: r.lat, lng: r.lng, mapUrl: '' };
+      q.value = '';
+      results.innerHTML = '';
+      show();
+    } else {
+      showResults(list);
     }
   };
 
-  root.querySelector('.loc-go').onclick = search;
+  root.querySelector('.loc-go').onclick = () => resolve(false);
   q.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      search();
+      resolve(false);
     }
   });
+  // 貼上 Google 地圖網址時自動處理
+  q.addEventListener('paste', () => setTimeout(() => isUrl(q.value) && resolve(false), 0));
   current.addEventListener('click', (e) => {
     if (e.target.closest('.loc-clear')) {
       value = null;
@@ -632,12 +713,24 @@ function makeLocationField(root) {
 
   return {
     set(v) {
-      value = v && v.lat != null ? { address: v.address || '', lat: v.lat, lng: v.lng } : null;
+      value =
+        v && (v.lat != null || v.mapUrl)
+          ? { address: isUrl(v.address) ? '' : v.address || '', lat: v.lat ?? null, lng: v.lng ?? null, mapUrl: v.mapUrl || '' }
+          : null;
       q.value = '';
       results.innerHTML = '';
       show();
     },
-    get: () => value,
+    /** 儲存前呼叫：把輸入框裡還沒按搜尋的文字也處理掉，回傳地點或 null */
+    async finalize() {
+      if (q.value.trim()) await resolve(true);
+      if (!value) {
+        root.classList.add('invalid');
+        if (!results.children.length) current.innerHTML = '<span class="error-text">請先設定地點（搜尋地名或貼上 Google 地圖網址）</span>';
+        q.focus();
+      }
+      return value;
+    },
   };
 }
 
@@ -684,7 +777,9 @@ function bindItemDialog() {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(form);
-    const loc = itemLoc.get();
+    if (!String(fd.get('title')).trim()) return;
+    const loc = await itemLoc.finalize();
+    if (!loc) return;
     const day = Number(fd.get('day'));
     const data = {
       title: String(fd.get('title')).trim(),
@@ -694,6 +789,7 @@ function bindItemDialog() {
       address: loc?.address || '',
       lat: loc?.lat ?? null,
       lng: loc?.lng ?? null,
+      mapUrl: loc?.mapUrl || '',
     };
     if (!data.title) return;
     dlg.close();
@@ -784,7 +880,9 @@ function bindLodgeDialog() {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(form);
-    const loc = lodgeLoc.get();
+    if (!String(fd.get('name')).trim()) return;
+    const loc = await lodgeLoc.finalize();
+    if (!loc) return;
     const checkIn = Number(fd.get('checkIn'));
     let checkOut = Number(fd.get('checkOut'));
     if (checkOut <= checkIn) checkOut = checkIn + 1;
@@ -796,6 +894,7 @@ function bindLodgeDialog() {
       address: loc?.address || '',
       lat: loc?.lat ?? null,
       lng: loc?.lng ?? null,
+      mapUrl: loc?.mapUrl || '',
     };
     if (!data.name) return;
     dlg.close();

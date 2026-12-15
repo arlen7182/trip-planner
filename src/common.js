@@ -99,14 +99,43 @@ export const dayColor = (i) => (i < 0 ? '#8a8f98' : DAY_COLORS[i % DAY_COLORS.le
 // ---- 地點搜尋（OpenStreetMap Nominatim） ----
 export function parseCoords(text) {
   const m =
+    text.match(/!3d(-?\d{1,3}\.\d+)!4d(-?\d{1,3}\.\d+)/) ||
     text.match(/@(-?\d{1,3}\.\d+),\s*(-?\d{1,3}\.\d+)/) ||
-    text.match(/[?&](?:q|ll|query)=(-?\d{1,3}\.\d+),\s*(-?\d{1,3}\.\d+)/) ||
+    text.match(/[?&](?:q|ll|query|destination)=(-?\d{1,3}\.\d+)(?:,|%2C)\s*(-?\d{1,3}\.\d+)/i) ||
     text.match(/^\s*(-?\d{1,3}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)\s*$/);
   if (!m) return null;
   const lat = Number(m[1]);
   const lng = Number(m[2]);
   if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
   return { lat, lng };
+}
+
+export const isUrl = (t) => /^https?:\/\//i.test(String(t || '').trim());
+
+/** 從 Google 地圖網址取出地點名稱與座標 */
+export function parseMapLink(text) {
+  const url = String(text || '').trim();
+  if (!isUrl(url)) return null;
+  let name = '';
+  const m = url.match(/\/maps\/place\/([^/@?]+)/) || url.match(/[?&]q=([^&]+)/);
+  if (m) {
+    try {
+      name = decodeURIComponent(m[1].replace(/\+/g, ' ')).trim();
+    } catch {
+      name = '';
+    }
+    if (parseCoords(name)) name = '';
+  }
+  return { url, name, ...(parseCoords(url) || {}) };
+}
+
+/** 給任何活動／住宿產生「在 Google 地圖開啟」的網址 */
+export function googleMapsUrl(p) {
+  if (!p) return '';
+  if (p.mapUrl) return p.mapUrl;
+  if (p.lat != null && p.lng != null) return `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}`;
+  if (p.address) return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.address)}`;
+  return '';
 }
 
 export async function geocode(q) {

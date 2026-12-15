@@ -298,3 +298,31 @@ body[data-view='map'] .map-wrap { display: flex; }
 .is-mobile .dlg-form { padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }
 .is-mobile input, .is-mobile select, .is-mobile textarea { font-size: 16px; } /* 避免 iOS 自動放大 */
 .is-mobile .toast { bottom: calc(var(--tab-h) + 90px); }
+
+/* ===== v2：編輯視窗不跑版、Google 地圖連結、景點清單 ===== */
+.dlg { overflow-x: hidden; overflow-y: auto; }
+.dlg-form > *, .row > label { min-width: 0; }
+.dlg-actions {
+  position: sticky; bottom: 0; background: #fff; margin: 0 -20px -20px; padding: 12px 20px 16px;
+  border-top: 1px solid var(--line);
+}
+.is-mobile .dlg-actions { margin: 0 -16px calc(-18px - env(safe-area-inset-bottom)); padding: 12px 16px calc(14px + env(safe-area-inset-bottom)); }
+.item-addr, .lodge-addr, .loc-name, .popup-loc, .loc-results button, .item-title, .lodge-name { overflow-wrap: anywhere; }
+.loc-picked { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; min-width: 0; }
+.loc-name { min-width: 0; }
+.gmap { color: var(--primary); text-decoration: none; white-space: nowrap; font-size: 12px; font-weight: 600; }
+.gmap:hover { text-decoration: underline; }
+.req { color: var(--danger); font-size: 12px; }
+.error-text { color: var(--danger); }
+.small-text { font-size: 12px; margin-top: 4px; }
+.loc-field.invalid .loc-q { border-color: var(--danger); box-shadow: 0 0 0 3px #fde2e2; }
+.popup-loc { font-size: 12px; color: var(--muted); }
+
+#poolPanel { flex: none; }
+.pool-list { padding: 4px 0; max-height: 40vh; overflow-y: auto; min-height: 56px; border-radius: 10px; }
+.pool-list .item-card { cursor: grab; }
+.is-dragging .pool-list { background: #f1f3f6; outline: 2px dashed #c3c8d0; }
+.pool-empty { text-align: center; font-size: 13px; padding: 14px 0; }
+.is-desktop .item-card { cursor: grab; }
+.is-mobile .item-card { cursor: pointer; }
+.empty { font-size: 13px; }
