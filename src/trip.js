@@ -1,0 +1,835 @@
+import './style.css';
+import 'leaflet/dist/leaflet.css';
+import L from 'leaflet';
+import Sortable from 'sortablejs';
+import { store } from './store.js';
+import {
+  initDevice, isMobile, esc, toast, copyText, demoBanner, geocode,
+  tripDays, dayLabel, nightLabel, tripDateSummary, dayColor, parseDate, addDays, toISO, daysBetween,
+} from './common.js';
+
+const app = document.getElementById('app');
+const tripId = new URLSearchParams(location.search).get('id');
+
+const state = {
+  trip: null,
+  items: [],
+  lodgings: [],
+  view: 'board', // board | map | stay | dates（後兩個只在手機版用到）
+  mapFilter: 'all',
+  dragging: false,
+  pendingRender: false,
+  loaded: { trip: false, items: false, lodgings: false },
+};
+
+demoBanner();
+initDevice(() => {
+  if (!isMobile() && (state.view === 'stay' || state.view === 'dates')) state.view = 'board';
+  applyView();
+});
+
+if (!tripId) {
+  app.innerHTML = `<div class="center-msg"><h1>找不到行程</h1><p class="muted">網址缺少行程代碼。</p></div>`;
+} else {
+  start();
+}
+
+// ============================================================
+// 外框
+// ============================================================
+function start() {
+  app.innerHTML = `
+    <header class="topbar trip-top">
+      <input id="tripName" class="trip-name" placeholder="行程名稱" aria-label="行程名稱" />
+      <button id="dateChip" class="date-chip" title="設定日期"></button>
+      <div class="spacer"></div>
+      <div class="seg view-toggle desktop-only" role="tablist">
+        <button data-view="board">📋 看板</button>
+        <button data-view="map">🗺️ 地圖</button>
+      </div>
+      <button id="share" class="btn primary small">🔗 分享</button>
+    </header>
+
+    <div class="trip-layout">
+      <aside class="sidebar">
+        <section class="panel" id="datePanel">
+          <h3>📅 日期</h3>
+          <div class="seg date-mode">
+            <button data-mode="fixed">已確定</button>
+            <button data-mode="tbd">待定</button>
+          </div>
+          <div class="fixed-only">
+            <label>出發日<input type="date" id="startDate" /></label>
+            <label>回程日<input type="date" id="endDate" /></label>
+          </div>
+          <div class="tbd-only">
+            <label>先排幾天<input type="number" id="numDays" min="1" max="60" inputmode="numeric" /></label>
+            <p class="hint">日期確定後再切到「已確定」，已排好的行程會自動對上日期。</p>
+          </div>
+          <p class="date-summary muted"></p>
+        </section>
+
+        <section class="panel" id="lodgePanel">
+          <div class="panel-head">
+            <h3>🏨 住宿</h3>
+            <button class="btn small" id="addLodge">＋ 新增</button>
+          </div>
+          <div id="lodgeList"></div>
+        </section>
+      </aside>
+
+      <main class="content">
+        <nav class="day-jump mobile-only" id="dayJump"></nav>
+        <div id="board" class="board"></div>
+        <div id="mapWrap" class="map-wrap">
+          <div class="map-filter" id="mapFilter"></div>
+          <div id="map"></div>
+        </div>
+      </main>
+    </div>
+
+    <button class="fab mobile-only" id="fab" aria-label="新增">＋</button>
+
+    <nav class="tabbar mobile-only">
+      <button data-view="board"><span>📋</span>看板</button>
+      <button data-view="map"><span>🗺️</span>地圖</button>
+      <button data-view="stay"><span>🏨</span>住宿</button>
+      <button data-view="dates"><span>📅</span>日期</button>
+    </nav>
+
+    ${itemDialogHTML()}
+    ${lodgeDialogHTML()}
+  `;
+
+  bindShell();
+  applyView();
+
+  store.watchTrip(tripId, (t) => {
+    state.trip = t;
+    state.loaded.trip = true;
+    if (!t) {
+      app.innerHTML = `<div class="center-msg"><h1>找不到這個行程</h1><p class="muted">它可能已經被刪除了。</p></div>`;
+      return;
+    }
+    renderAll();
+  });
+  store.watchCollection(tripId, 'items', (list) => {
+    state.items = list;
+    state.loaded.items = true;
+    renderAll();
+  });
+  store.watchCollection(tripId, 'lodgings', (list) => {
+    state.lodgings = list;
+    state.loaded.lodgings = true;
+    renderAll();
+  });
+}
+
+function bindShell() {
+  const $ = (s) => app.querySelector(s);
+
+  $('#tripName').addEventListener('change', (e) => {
+    const name = e.target.value.trim();
+    if (name) store.updateTrip(tripId, { name });
+  });
+  $('#tripName').addEventListener('keydown', (e) => e.key === 'Enter' && e.target.blur());
+
+  $('#share').onclick = async () => {
+    await copyText(location.href);
+    toast('已複製網址，拿到網址的人都能一起編輯');
+  };
+
+  $('#dateChip').onclick = () => {
+    if (isMobile()) setView('dates');
+    else $('#datePanel').scrollIntoView({ behavior: 'smooth' });
+  };
+
+  app.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => setView(b.dataset.view)));
+
+  // 日期設定
+  app.querySelectorAll('.date-mode button').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const t = state.trip;
+        const mode = b.dataset.mode;
+        if (mode === t.dateMode) return;
+        const n = tripDays(t);
+        if (mode === 'fixed') {
+          const start = t.startDate || toISO(new Date());
+          store.updateTrip(tripId, {
+            dateMode: 'fixed',
+            startDate: start,
+            endDate: toISO(addDays(parseDate(start), n - 1)),
+          });
+        } else {
+          store.updateTrip(tripId, { dateMode: 'tbd', numDays: n });
+        }
+      }),
+  );
+  $('#startDate').addEventListener('change', (e) => {
+    const t = state.trip;
+    const start = e.target.value;
+    if (!start) return;
+    // 改出發日時保留原本天數
+    const end = toISO(addDays(parseDate(start), tripDays(t) - 1));
+    store.updateTrip(tripId, { startDate: start, endDate: end });
+  });
+  $('#endDate').addEventListener('change', (e) => {
+    const t = state.trip;
+    let end = e.target.value;
+    if (!end) return;
+    if (t.startDate && daysBetween(t.startDate, end) < 0) {
+      toast('回程日不能早於出發日');
+      e.target.value = t.endDate;
+      return;
+    }
+    store.updateTrip(tripId, { endDate: end, numDays: daysBetween(t.startDate, end) + 1 });
+  });
+  $('#numDays').addEventListener('change', (e) => {
+    const n = Math.min(60, Math.max(1, Number(e.target.value) || 1));
+    store.updateTrip(tripId, { numDays: n });
+  });
+
+  $('#addLodge').onclick = () => openLodgeDialog();
+  $('#lodgeList').addEventListener('click', (e) => {
+    const card = e.target.closest('[data-lodge]');
+    if (card) openLodgeDialog(state.lodgings.find((l) => l.id === card.dataset.lodge));
+  });
+
+  $('#fab').onclick = () => {
+    if (state.view === 'stay') openLodgeDialog();
+    else openItemDialog(null, visibleDay());
+  };
+
+  // 看板：點卡片編輯、點新增
+  $('#board').addEventListener('click', (e) => {
+    const add = e.target.closest('.add-item');
+    if (add) return openItemDialog(null, Number(add.dataset.day));
+    const card = e.target.closest('.item-card');
+    if (card) openItemDialog(state.items.find((i) => i.id === card.dataset.id));
+  });
+
+  $('#dayJump').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-day]');
+    if (!b) return;
+    const col = app.querySelector(`.col[data-day="${b.dataset.day}"]`);
+    col?.scrollIntoView({ behavior: 'smooth', inline: 'start', block: 'nearest' });
+  });
+
+  $('#mapFilter').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-filter]');
+    if (!b) return;
+    state.mapFilter = b.dataset.filter === 'all' ? 'all' : Number(b.dataset.filter);
+    renderMap(true);
+  });
+
+  bindItemDialog();
+  bindLodgeDialog();
+}
+
+function setView(v) {
+  state.view = v;
+  applyView();
+}
+
+function applyView() {
+  document.body.dataset.view = state.view;
+  app.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
+  if (state.view === 'map') {
+    ensureMap();
+    setTimeout(() => {
+      map?.invalidateSize();
+      renderMap(!mapFittedOnce);
+    }, 30);
+  }
+}
+
+/** 手機版目前畫面上看到的是哪一天（新增活動時預設放那天） */
+function visibleDay() {
+  const board = app.querySelector('#board');
+  if (!board) return 0;
+  const cols = [...board.querySelectorAll('.col')];
+  const left = board.getBoundingClientRect().left;
+  let best = cols[0];
+  for (const c of cols) {
+    if (Math.abs(c.getBoundingClientRect().left - left) < Math.abs(best.getBoundingClientRect().left - left)) best = c;
+  }
+  return best ? Number(best.dataset.day) : 0;
+}
+
+// ============================================================
+// 資料整理
+// ============================================================
+function normDay(item, n) {
+  const d = Number(item.day);
+  return Number.isInteger(d) && d >= 0 && d < n ? d : -1;
+}
+
+function itemsByDay() {
+  const n = tripDays(state.trip);
+  const map = new Map();
+  for (let d = -1; d < n; d++) map.set(d, []);
+  for (const it of state.items) map.get(normDay(it, n)).push(it);
+  for (const list of map.values()) {
+    list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || String(a.time || '').localeCompare(String(b.time || '')));
+  }
+  return map;
+}
+
+function lodgingsForNight(d) {
+  return state.lodgings.filter((l) => d >= Number(l.checkIn ?? 0) && d < Number(l.checkOut ?? 1));
+}
+
+function nextOrder(day) {
+  const list = itemsByDay().get(day) || [];
+  return list.length ? Math.max(...list.map((i) => i.order ?? 0)) + 1 : 0;
+}
+
+// ============================================================
+// 畫面
+// ============================================================
+function renderAll() {
+  if (!state.trip || !state.loaded.items || !state.loaded.lodgings) return;
+  renderHeader();
+  renderDates();
+  renderLodges();
+  if (state.dragging) state.pendingRender = true;
+  else renderBoard();
+  if (map) renderMap(false);
+}
+
+function renderHeader() {
+  const t = state.trip;
+  const nameEl = app.querySelector('#tripName');
+  if (document.activeElement !== nameEl) nameEl.value = t.name || '';
+  document.title = `${t.name || '行程'}・旅遊規劃`;
+  app.querySelector('#dateChip').textContent = '📅 ' + tripDateSummary(t);
+}
+
+function renderDates() {
+  const t = state.trip;
+  const panel = app.querySelector('#datePanel');
+  const fixed = t.dateMode === 'fixed';
+  panel.classList.toggle('mode-fixed', fixed);
+  panel.classList.toggle('mode-tbd', !fixed);
+  panel.querySelectorAll('.date-mode button').forEach((b) =>
+    b.classList.toggle('active', b.dataset.mode === (fixed ? 'fixed' : 'tbd')),
+  );
+  const setVal = (sel, v) => {
+    const el = panel.querySelector(sel);
+    if (document.activeElement !== el) el.value = v ?? '';
+  };
+  setVal('#startDate', t.startDate);
+  setVal('#endDate', t.endDate);
+  panel.querySelector('#endDate').min = t.startDate || '';
+  setVal('#numDays', tripDays(t));
+  panel.querySelector('.date-summary').textContent = tripDateSummary(t);
+}
+
+function renderLodges() {
+  const t = state.trip;
+  const n = tripDays(t);
+  const list = [...state.lodgings].sort((a, b) => (a.checkIn ?? 0) - (b.checkIn ?? 0));
+  const el = app.querySelector('#lodgeList');
+  if (!list.length) {
+    el.innerHTML = '<p class="muted empty">還沒有住宿，按「新增」加入飯店或民宿。</p>';
+    return;
+  }
+  el.innerHTML = list
+    .map((l) => {
+      const ci = Number(l.checkIn ?? 0);
+      const co = Number(l.checkOut ?? ci + 1);
+      const nights = co - ci;
+      const out = co >= n ? `第 ${co + 1} 天` : nightLabel(t, co);
+      return `
+      <div class="lodge-card" data-lodge="${esc(l.id)}">
+        <div class="lodge-name">🏠 ${esc(l.name || '未命名住宿')}</div>
+        <div class="lodge-dates">${esc(nightLabel(t, ci))} 入住 → ${esc(t.dateMode === 'fixed' ? nightLabel(t, co) : out)} 退房・${nights} 晚</div>
+        ${l.address ? `<div class="lodge-addr muted">📍 ${esc(shortAddr(l.address))}</div>` : ''}
+        ${l.lat == null ? '<div class="lodge-addr warn">尚未設定地點</div>' : ''}
+      </div>`;
+    })
+    .join('');
+}
+
+function shortAddr(a) {
+  const s = String(a || '');
+  return s.length > 38 ? s.slice(0, 38) + '…' : s;
+}
+
+let sortables = [];
+
+function renderBoard() {
+  const t = state.trip;
+  const n = tripDays(t);
+  const groups = itemsByDay();
+  const board = app.querySelector('#board');
+  const scrollLeft = board.scrollLeft;
+
+  const cols = [];
+  for (let d = 0; d < n; d++) cols.push(d);
+  cols.push(-1);
+
+  board.innerHTML = cols
+    .map((d) => {
+      const items = groups.get(d);
+      const { title, sub } = d < 0 ? { title: '📦 待安排', sub: '還沒決定哪天' } : dayLabel(t, d);
+      const stays = d >= 0 ? lodgingsForNight(d) : [];
+      return `
+      <section class="col ${d < 0 ? 'pool' : ''}" data-day="${d}" style="--c:${dayColor(d)}">
+        <header class="col-head">
+          <div class="col-title">${esc(title)}${sub ? `<span class="col-sub">${esc(sub)}</span>` : ''}</div>
+          ${d >= 0 ? `<div class="col-stay">${stays.length ? stays.map((s) => '🏠 ' + esc(s.name || '住宿')).join('<br>') : '<span class="muted">🌙 尚未安排住宿</span>'}</div>` : ''}
+          <div class="col-count">${items.length} 個活動</div>
+        </header>
+        <div class="col-list" data-day="${d}">
+          ${items.map(cardHTML).join('')}
+        </div>
+        <button class="add-item" data-day="${d}">＋ 新增活動</button>
+      </section>`;
+    })
+    .join('');
+  board.scrollLeft = scrollLeft;
+
+  // 手機版跳到某天的按鈕
+  app.querySelector('#dayJump').innerHTML = cols
+    .map((d) => `<button data-day="${d}" style="--c:${dayColor(d)}">${d < 0 ? '待安排' : `D${d + 1}`}</button>`)
+    .join('');
+
+  setupSortable();
+}
+
+function cardHTML(it) {
+  return `
+    <div class="item-card" data-id="${esc(it.id)}">
+      <div class="item-top">
+        ${it.time ? `<span class="item-time">${esc(it.time)}</span>` : ''}
+        <span class="item-title">${esc(it.title || '未命名')}</span>
+      </div>
+      ${it.address ? `<div class="item-addr">📍 ${esc(shortAddr(it.address))}</div>` : ''}
+      ${it.note ? `<div class="item-note">${esc(it.note)}</div>` : ''}
+    </div>`;
+}
+
+function setupSortable() {
+  sortables.forEach((s) => s.destroy());
+  sortables = [...app.querySelectorAll('.col-list')].map((el) =>
+    Sortable.create(el, {
+      group: 'items',
+      animation: 160,
+      delay: 180,
+      delayOnTouchOnly: true,
+      touchStartThreshold: 6,
+      ghostClass: 'drag-ghost',
+      chosenClass: 'drag-chosen',
+      dragClass: 'drag-active',
+      forceFallback: true,
+      fallbackOnBody: true,
+      scroll: true,
+      bubbleScroll: true,
+      scrollSensitivity: 90,
+      scrollSpeed: 14,
+      onStart: () => {
+        state.dragging = true;
+        document.body.classList.add('is-dragging');
+      },
+      onEnd: (evt) => {
+        state.dragging = false;
+        document.body.classList.remove('is-dragging');
+        const id = evt.item.dataset.id;
+        const day = Number(evt.to.dataset.day);
+        const siblings = [...evt.to.children];
+        const idx = siblings.indexOf(evt.item);
+        const orderOf = (el) => state.items.find((i) => i.id === el?.dataset.id)?.order ?? 0;
+        const prev = siblings[idx - 1];
+        const next = siblings[idx + 1];
+        let order;
+        if (prev && next) order = (orderOf(prev) + orderOf(next)) / 2;
+        else if (prev) order = orderOf(prev) + 1;
+        else if (next) order = orderOf(next) - 1;
+        else order = 0;
+        const it = state.items.find((i) => i.id === id);
+        if (it && (normDay(it, tripDays(state.trip)) !== day || it.order !== order)) {
+          it.day = day; // 先更新本地，避免畫面跳回去
+          it.order = order;
+          store.update(tripId, 'items', id, { day, order });
+        }
+        state.pendingRender = false;
+        renderBoard();
+        if (map) renderMap(false);
+      },
+    }),
+  );
+}
+
+// ============================================================
+// 地圖
+// ============================================================
+let map = null;
+let mapLayer = null;
+let mapFittedOnce = false;
+
+function ensureMap() {
+  if (map) return;
+  map = L.map(app.querySelector('#map'), { zoomControl: true }).setView([23.7, 121], 7);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> 貢獻者',
+  }).addTo(map);
+  mapLayer = L.layerGroup().addTo(map);
+  app.querySelector('#map').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-edit-item],[data-edit-lodge]');
+    if (!b) return;
+    if (b.dataset.editItem) openItemDialog(state.items.find((i) => i.id === b.dataset.editItem));
+    else openLodgeDialog(state.lodgings.find((l) => l.id === b.dataset.editLodge));
+  });
+}
+
+function renderMap(fit) {
+  if (!map || !state.trip) return;
+  const t = state.trip;
+  const n = tripDays(t);
+  const groups = itemsByDay();
+  const f = state.mapFilter;
+  if (f !== 'all' && f >= n) state.mapFilter = 'all';
+
+  // 篩選按鈕
+  const noLoc = state.items.filter((i) => i.lat == null).length;
+  const chips = [`<button data-filter="all" class="${state.mapFilter === 'all' ? 'active' : ''}">全部</button>`];
+  for (let d = 0; d < n; d++) {
+    chips.push(
+      `<button data-filter="${d}" style="--c:${dayColor(d)}" class="${state.mapFilter === d ? 'active' : ''}"><i></i>第${d + 1}天</button>`,
+    );
+  }
+  app.querySelector('#mapFilter').innerHTML =
+    chips.join('') + (noLoc ? `<span class="muted no-loc">${noLoc} 個活動還沒設定地點</span>` : '');
+
+  mapLayer.clearLayers();
+  const bounds = [];
+  const days = state.mapFilter === 'all' ? [...groups.keys()] : [state.mapFilter];
+
+  for (const d of days) {
+    const pts = (groups.get(d) || []).filter((i) => i.lat != null && i.lng != null);
+    const color = dayColor(d);
+    if (d >= 0 && pts.length > 1) {
+      L.polyline(pts.map((p) => [p.lat, p.lng]), { color, weight: 3, opacity: 0.7, dashArray: '6 6' }).addTo(mapLayer);
+    }
+    pts.forEach((p, i) => {
+      const label = d < 0 ? '?' : String(i + 1);
+      const icon = L.divIcon({
+        className: 'pin-wrap',
+        html: `<div class="pin" style="--c:${color}"><span>${label}</span></div>`,
+        iconSize: [30, 38],
+        iconAnchor: [15, 36],
+        popupAnchor: [0, -32],
+      });
+      const dl = d < 0 ? '待安排' : `${dayLabel(t, d).title} ${dayLabel(t, d).sub}`;
+      L.marker([p.lat, p.lng], { icon })
+        .bindPopup(
+          `<div class="popup"><div class="popup-day" style="color:${color}">${esc(dl)}${p.time ? '・' + esc(p.time) : ''}</div>
+           <b>${esc(p.title || '未命名')}</b>
+           ${p.note ? `<p>${esc(p.note)}</p>` : ''}
+           ${p.address ? `<p class="muted">${esc(p.address)}</p>` : ''}
+           <button class="btn small" data-edit-item="${esc(p.id)}">編輯</button></div>`,
+        )
+        .addTo(mapLayer);
+      bounds.push([p.lat, p.lng]);
+    });
+  }
+
+  for (const l of state.lodgings) {
+    if (l.lat == null) continue;
+    const ci = Number(l.checkIn ?? 0);
+    const co = Number(l.checkOut ?? ci + 1);
+    if (state.mapFilter !== 'all' && !(state.mapFilter >= ci && state.mapFilter < co)) continue;
+    const icon = L.divIcon({ className: 'pin-wrap', html: '<div class="pin lodge"><span>🏠</span></div>', iconSize: [34, 40], iconAnchor: [17, 38], popupAnchor: [0, -34] });
+    L.marker([l.lat, l.lng], { icon, zIndexOffset: 500 })
+      .bindPopup(
+        `<div class="popup"><div class="popup-day">住宿・${esc(nightLabel(t, ci))} 起 ${co - ci} 晚</div>
+         <b>${esc(l.name || '住宿')}</b>
+         ${l.note ? `<p>${esc(l.note)}</p>` : ''}
+         ${l.address ? `<p class="muted">${esc(l.address)}</p>` : ''}
+         <button class="btn small" data-edit-lodge="${esc(l.id)}">編輯</button></div>`,
+      )
+      .addTo(mapLayer);
+    bounds.push([l.lat, l.lng]);
+  }
+
+  if (fit && bounds.length && state.view === 'map') {
+    map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+    mapFittedOnce = true;
+  }
+}
+
+// ============================================================
+// 地點搜尋欄（活動與住宿共用）
+// ============================================================
+function locationFieldHTML(prefix) {
+  return `
+    <div class="loc-field" id="${prefix}Loc">
+      <label>地點</label>
+      <div class="loc-search">
+        <input class="loc-q" placeholder="輸入地名、地址，或貼上 Google 地圖網址" />
+        <button type="button" class="btn small loc-go">搜尋</button>
+      </div>
+      <ul class="loc-results"></ul>
+      <div class="loc-current"></div>
+    </div>`;
+}
+
+function makeLocationField(root) {
+  let value = null; // {address, lat, lng}
+  const q = root.querySelector('.loc-q');
+  const results = root.querySelector('.loc-results');
+  const current = root.querySelector('.loc-current');
+
+  const show = () => {
+    current.innerHTML = value
+      ? `<span>📍 ${esc(value.address || `${value.lat.toFixed(5)}, ${value.lng.toFixed(5)}`)}</span><button type="button" class="link loc-clear">清除</button>`
+      : '<span class="muted">尚未設定地點（設定後會出現在地圖上）</span>';
+  };
+
+  const search = async () => {
+    const text = q.value.trim();
+    if (!text) return;
+    results.innerHTML = '<li class="muted">搜尋中…</li>';
+    try {
+      const list = await geocode(text);
+      if (!list.length) {
+        results.innerHTML = '<li class="muted">找不到，試試更完整的地址或英文/當地語言名稱</li>';
+        return;
+      }
+      results.innerHTML = list
+        .map((r, i) => `<li><button type="button" data-i="${i}">${esc(r.name)}</button></li>`)
+        .join('');
+      results.onclick = (e) => {
+        const b = e.target.closest('button[data-i]');
+        if (!b) return;
+        const r = list[Number(b.dataset.i)];
+        value = { address: r.name.startsWith('座標') ? text : r.name, lat: r.lat, lng: r.lng };
+        results.innerHTML = '';
+        q.value = '';
+        show();
+      };
+    } catch {
+      results.innerHTML = '<li class="muted">搜尋失敗，請稍後再試</li>';
+    }
+  };
+
+  root.querySelector('.loc-go').onclick = search;
+  q.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      search();
+    }
+  });
+  current.addEventListener('click', (e) => {
+    if (e.target.closest('.loc-clear')) {
+      value = null;
+      show();
+    }
+  });
+
+  return {
+    set(v) {
+      value = v && v.lat != null ? { address: v.address || '', lat: v.lat, lng: v.lng } : null;
+      q.value = '';
+      results.innerHTML = '';
+      show();
+    },
+    get: () => value,
+  };
+}
+
+// ============================================================
+// 活動對話框
+// ============================================================
+function itemDialogHTML() {
+  return `
+  <dialog id="itemDlg" class="dlg">
+    <form method="dialog" class="dlg-form">
+      <h2 class="dlg-title">活動</h2>
+      <label>名稱<input name="title" required placeholder="例如：淺草寺" /></label>
+      <div class="row">
+        <label>哪一天<select name="day"></select></label>
+        <label>時間<input name="time" type="time" /></label>
+      </div>
+      ${locationFieldHTML('item')}
+      <label>備註<textarea name="note" rows="3" placeholder="門票、交通方式、注意事項…"></textarea></label>
+      <div class="dlg-actions">
+        <button type="button" class="btn danger ghost" data-act="delete">刪除</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn ghost" data-act="cancel">取消</button>
+        <button type="submit" class="btn primary" value="save">儲存</button>
+      </div>
+    </form>
+  </dialog>`;
+}
+
+let itemLoc;
+let editingItem = null;
+
+function bindItemDialog() {
+  const dlg = app.querySelector('#itemDlg');
+  itemLoc = makeLocationField(dlg.querySelector('#itemLoc'));
+  const form = dlg.querySelector('form');
+  dlg.querySelector('[data-act="cancel"]').onclick = () => dlg.close();
+  dlg.querySelector('[data-act="delete"]').onclick = async () => {
+    if (editingItem && confirm(`刪除「${editingItem.title || '這個活動'}」？`)) {
+      await store.remove(tripId, 'items', editingItem.id);
+      dlg.close();
+      toast('已刪除');
+    }
+  };
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const loc = itemLoc.get();
+    const day = Number(fd.get('day'));
+    const data = {
+      title: String(fd.get('title')).trim(),
+      time: String(fd.get('time') || ''),
+      note: String(fd.get('note') || '').trim(),
+      day,
+      address: loc?.address || '',
+      lat: loc?.lat ?? null,
+      lng: loc?.lng ?? null,
+    };
+    if (!data.title) return;
+    dlg.close();
+    if (editingItem) {
+      const n = tripDays(state.trip);
+      if (normDay(editingItem, n) !== day) data.order = nextOrder(day);
+      await store.update(tripId, 'items', editingItem.id, data);
+    } else {
+      await store.add(tripId, 'items', { ...data, order: nextOrder(day), createdAt: Date.now() });
+    }
+  });
+}
+
+function dayOptions(selected) {
+  const t = state.trip;
+  const n = tripDays(t);
+  let html = '';
+  for (let d = 0; d < n; d++) {
+    const { title, sub } = dayLabel(t, d);
+    html += `<option value="${d}" ${d === selected ? 'selected' : ''}>${title}${sub ? ' ' + sub : ''}</option>`;
+  }
+  html += `<option value="-1" ${selected === -1 ? 'selected' : ''}>待安排</option>`;
+  return html;
+}
+
+function openItemDialog(item, defaultDay = 0) {
+  if (!state.trip) return;
+  editingItem = item || null;
+  const dlg = app.querySelector('#itemDlg');
+  const form = dlg.querySelector('form');
+  form.reset();
+  dlg.querySelector('.dlg-title').textContent = item ? '編輯活動' : '新增活動';
+  dlg.querySelector('[data-act="delete"]').hidden = !item;
+  const day = item ? normDay(item, tripDays(state.trip)) : defaultDay;
+  form.day.innerHTML = dayOptions(day);
+  form.title.value = item?.title || '';
+  form.time.value = item?.time || '';
+  form.note.value = item?.note || '';
+  itemLoc.set(item);
+  dlg.showModal();
+  if (!item && !isMobile()) form.title.focus();
+}
+
+// ============================================================
+// 住宿對話框
+// ============================================================
+function lodgeDialogHTML() {
+  return `
+  <dialog id="lodgeDlg" class="dlg">
+    <form method="dialog" class="dlg-form">
+      <h2 class="dlg-title">住宿</h2>
+      <label>名稱<input name="name" required placeholder="例如：新宿華盛頓飯店" /></label>
+      <div class="row">
+        <label>入住<select name="checkIn"></select></label>
+        <label>退房<select name="checkOut"></select></label>
+      </div>
+      ${locationFieldHTML('lodge')}
+      <label>備註<textarea name="note" rows="3" placeholder="訂房代號、入住時間、聯絡電話…"></textarea></label>
+      <div class="dlg-actions">
+        <button type="button" class="btn danger ghost" data-act="delete">刪除</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn ghost" data-act="cancel">取消</button>
+        <button type="submit" class="btn primary">儲存</button>
+      </div>
+    </form>
+  </dialog>`;
+}
+
+let lodgeLoc;
+let editingLodge = null;
+
+function bindLodgeDialog() {
+  const dlg = app.querySelector('#lodgeDlg');
+  lodgeLoc = makeLocationField(dlg.querySelector('#lodgeLoc'));
+  const form = dlg.querySelector('form');
+  dlg.querySelector('[data-act="cancel"]').onclick = () => dlg.close();
+  dlg.querySelector('[data-act="delete"]').onclick = async () => {
+    if (editingLodge && confirm(`刪除住宿「${editingLodge.name || ''}」？`)) {
+      await store.remove(tripId, 'lodgings', editingLodge.id);
+      dlg.close();
+      toast('已刪除');
+    }
+  };
+  form.checkIn.addEventListener('change', () => {
+    const ci = Number(form.checkIn.value);
+    if (Number(form.checkOut.value) <= ci) form.checkOut.value = String(ci + 1);
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const loc = lodgeLoc.get();
+    const checkIn = Number(fd.get('checkIn'));
+    let checkOut = Number(fd.get('checkOut'));
+    if (checkOut <= checkIn) checkOut = checkIn + 1;
+    const data = {
+      name: String(fd.get('name')).trim(),
+      note: String(fd.get('note') || '').trim(),
+      checkIn,
+      checkOut,
+      address: loc?.address || '',
+      lat: loc?.lat ?? null,
+      lng: loc?.lng ?? null,
+    };
+    if (!data.name) return;
+    dlg.close();
+    if (editingLodge) await store.update(tripId, 'lodgings', editingLodge.id, data);
+    else await store.add(tripId, 'lodgings', { ...data, createdAt: Date.now() });
+  });
+}
+
+function openLodgeDialog(lodge) {
+  if (!state.trip) return;
+  editingLodge = lodge || null;
+  const t = state.trip;
+  const n = tripDays(t);
+  const dlg = app.querySelector('#lodgeDlg');
+  const form = dlg.querySelector('form');
+  form.reset();
+  dlg.querySelector('.dlg-title').textContent = lodge ? '編輯住宿' : '新增住宿';
+  dlg.querySelector('[data-act="delete"]').hidden = !lodge;
+
+  // 預設接在最後一筆住宿之後
+  const lastOut = state.lodgings.reduce((m, l) => Math.max(m, Number(l.checkOut ?? 0)), 0);
+  const ci = lodge ? Number(lodge.checkIn ?? 0) : Math.min(lastOut, n - 1);
+  const co = lodge ? Number(lodge.checkOut ?? ci + 1) : Math.max(ci + 1, n - 1);
+  let inOpts = '';
+  for (let d = 0; d < n; d++) inOpts += `<option value="${d}">${nightLabel(t, d)}</option>`;
+  let outOpts = '';
+  for (let d = 1; d <= n; d++) outOpts += `<option value="${d}">${nightLabel(t, d)}</option>`;
+  form.checkIn.innerHTML = inOpts;
+  form.checkOut.innerHTML = outOpts;
+  form.checkIn.value = String(Math.min(ci, n - 1));
+  form.checkOut.value = String(Math.min(Math.max(co, ci + 1), n));
+  form.name.value = lodge?.name || '';
+  form.note.value = lodge?.note || '';
+  lodgeLoc.set(lodge);
+  dlg.showModal();
+  if (!lodge && !isMobile()) form.name.focus();
+}
