@@ -331,14 +331,10 @@ body[data-view='map'] .map-wrap { display: flex; }
 .item-top { justify-content: space-between; align-items: center; }
 .item-title { flex: 1; min-width: 0; }
 .item-time-input {
-  flex: none; width: 100px; padding: 3px 6px; font-size: 13px; font-weight: 700;
+  flex: none; width: 64px; text-align: center; padding: 3px 6px; font-size: 13px; font-weight: 700;
   border: 1px solid transparent; border-radius: 7px; background: #f1f3f6;
   color: var(--c); font-variant-numeric: tabular-nums; cursor: text;
 }
 .item-time-input:hover { border-color: var(--line); }
 .item-time-input:focus { background: #fff; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); color: var(--text); }
-/* 沒填時間：只顯示灰色空白框 */
-.item-time-input:invalid:not(:focus) { color: transparent; }
-.item-time-input:invalid:not(:focus)::-webkit-datetime-edit { color: transparent; }
-.item-time-input::-webkit-calendar-picker-indicator { display: none; }
-.is-mobile .item-time-input { font-size: 16px; width: 112px; }
+.is-mobile .item-time-input { font-size: 16px; width: 70px; }

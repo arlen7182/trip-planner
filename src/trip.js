@@ -244,14 +244,28 @@ function bindShell() {
 
   // 卡片右邊的時間直接修改
   const saveTime = (input) => {
+    input.value = normTime(input.value, input.dataset.prev ?? '');
     const id = input.closest('.item-card')?.dataset.id;
     const it = state.items.find((i) => i.id === id);
     if (!it || (it.time || '') === input.value) return;
     it.time = input.value;
     store.update(tripId, 'items', id, { time: input.value });
   };
+  // 24 小時制輸入：只收數字，打兩位數自動補冒號
+  app.addEventListener('focusin', (e) => {
+    if (e.target.matches?.('.time24')) e.target.dataset.prev = e.target.value;
+  });
+  app.addEventListener('input', (e) => {
+    const el = e.target;
+    if (!el.matches?.('.time24')) return;
+    const digits = el.value.replace(/\D/g, '').slice(0, 4);
+    el.value = digits.length > 2 ? `${digits.slice(0, 2)}:${digits.slice(2)}` : digits;
+  });
+  app.addEventListener('keydown', (e) => {
+    if (e.target.matches?.('.item-time-input') && e.key === 'Enter') e.target.blur();
+  });
   app.addEventListener('change', (e) => {
-    if (e.target.matches?.('.item-time-input')) saveTime(e.target);
+    if (e.target.matches?.('.time24:not(.item-time-input)')) e.target.value = normTime(e.target.value, e.target.dataset.prev ?? '');
   });
   app.addEventListener('focusout', (e) => {
     if (!e.target.matches?.('.item-time-input')) return;
@@ -337,6 +351,23 @@ function renderAll() {
   if (state.dragging || editingTime()) state.pendingRender = true;
   else renderBoard();
   if (map) renderMap(false);
+}
+
+/** 把輸入整理成 HH:MM（24 小時制）；格式不對就還原 */
+function normTime(v, fallback = '') {
+  const d = String(v || '').replace(/\D/g, '');
+  if (!d) return '';
+  let h, m;
+  if (d.length <= 2) [h, m] = [d, '0'];
+  else if (d.length === 3) [h, m] = [d.slice(0, 1), d.slice(1)];
+  else [h, m] = [d.slice(0, 2), d.slice(2, 4)];
+  h = Number(h);
+  m = Number(m);
+  if (h > 23 || m > 59) {
+    toast('時間格式不對，請輸入 00:00 到 23:59');
+    return fallback;
+  }
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
 const editingTime = () => document.activeElement?.classList?.contains('item-time-input');
@@ -460,7 +491,7 @@ function cardHTML(it) {
     <div class="item-card" data-id="${esc(it.id)}">
       <div class="item-top">
         <span class="item-title">${esc(it.title || '未命名')}</span>
-        <input class="item-time-input" type="time" required value="${esc(it.time || '')}" aria-label="時間" />
+        <input class="item-time-input time24" type="text" inputmode="numeric" maxlength="5" autocomplete="off" value="${esc(it.time || '')}" aria-label="時間（24 小時制）" />
       </div>
       ${locLine(it, 'item-addr')}
       ${it.note ? `<div class="item-note">${esc(it.note)}</div>` : ''}
@@ -769,7 +800,7 @@ function itemDialogHTML() {
       <label>名稱<input name="title" required placeholder="例如：淺草寺" /></label>
       <div class="row">
         <label>哪一天<select name="day"></select></label>
-        <label>時間<input name="time" type="time" /></label>
+        <label>時間（24 小時制）<input name="time" class="time24" type="text" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="例如 14:30" /></label>
       </div>
       ${locationFieldHTML('item')}
       <label>備註<textarea name="note" rows="3" placeholder="門票、交通方式、注意事項…"></textarea></label>
@@ -807,7 +838,7 @@ function bindItemDialog() {
     const day = Number(fd.get('day'));
     const data = {
       title: String(fd.get('title')).trim(),
-      time: String(fd.get('time') || ''),
+      time: normTime(fd.get('time'), editingItem?.time || ''),
       note: String(fd.get('note') || '').trim(),
       day,
       address: loc?.address || '',
