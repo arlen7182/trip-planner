@@ -453,7 +453,7 @@ function renderBoard() {
       <section class="col ${d < 0 ? 'pool' : ''}" data-day="${d}" style="--c:${dayColor(d)}">
         <header class="col-head">
           <div class="col-title">${esc(title)}${sub ? `<span class="col-sub">${esc(sub)}</span>` : ''}</div>
-          ${d >= 0 ? `<div class="col-stay">${stays.length ? stays.map((s) => '🏠 ' + esc(s.name || '住宿')).join('<br>') : '<span class="muted">🌙 尚未安排住宿</span>'}</div>` : ''}
+          ${d >= 0 && (stays.length || d < n - 1) ? `<div class="col-stay">${stays.length ? stays.map((s) => '🏠 ' + esc(s.name || '住宿')).join('<br>') : '<span class="muted">🌙 尚未安排住宿</span>'}</div>` : ''}
           <div class="col-count">${items.length} 個活動</div>
         </header>
         <div class="col-list" data-day="${d}">
