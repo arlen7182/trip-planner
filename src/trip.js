@@ -493,7 +493,7 @@ function cardHTML(it) {
         <span class="item-title">${esc(it.title || '未命名')}</span>
         <input class="item-time-input time24" type="text" inputmode="numeric" maxlength="5" autocomplete="off" value="${esc(it.time || '')}" aria-label="時間（24 小時制）" />
       </div>
-      ${locLine(it, 'item-addr')}
+      ${locLine(it, 'item-addr') || '<div class="item-addr warn">尚未設定地點</div>'}
       ${it.note ? `<div class="item-note">${esc(it.note)}</div>` : ''}
     </div>`;
 }
@@ -655,7 +655,7 @@ function renderMap(fit) {
 function locationFieldHTML(prefix) {
   return `
     <div class="loc-field" id="${prefix}Loc">
-      <label>地點 <span class="req">*必填</span></label>
+      <label>地點</label>
       <div class="loc-search">
         <input class="loc-q" placeholder="輸入地名搜尋，或貼上 Google 地圖網址" />
         <button type="button" class="btn small loc-go">搜尋</button>
@@ -674,7 +674,7 @@ function makeLocationField(root) {
   const show = () => {
     root.classList.remove('invalid');
     if (!value) {
-      current.innerHTML = '<span class="muted">尚未設定地點</span>';
+      current.innerHTML = '<span class="muted">尚未設定地點（可以先儲存，之後再補）</span>';
       return;
     }
     const name = value.address || (value.lat != null ? `${value.lat.toFixed(5)}, ${value.lng.toFixed(5)}` : 'Google 地圖連結');
@@ -779,11 +779,6 @@ function makeLocationField(root) {
     /** 儲存前呼叫：把輸入框裡還沒按搜尋的文字也處理掉，回傳地點或 null */
     async finalize() {
       if (q.value.trim()) await resolve(true);
-      if (!value) {
-        root.classList.add('invalid');
-        if (!results.children.length) current.innerHTML = '<span class="error-text">請先設定地點（搜尋地名或貼上 Google 地圖網址）</span>';
-        q.focus();
-      }
       return value;
     },
   };
@@ -834,7 +829,6 @@ function bindItemDialog() {
     const fd = new FormData(form);
     if (!String(fd.get('title')).trim()) return;
     const loc = await itemLoc.finalize();
-    if (!loc) return;
     const day = Number(fd.get('day'));
     const data = {
       title: String(fd.get('title')).trim(),
@@ -937,7 +931,6 @@ function bindLodgeDialog() {
     const fd = new FormData(form);
     if (!String(fd.get('name')).trim()) return;
     const loc = await lodgeLoc.finalize();
-    if (!loc) return;
     const checkIn = Number(fd.get('checkIn'));
     let checkOut = Number(fd.get('checkOut'));
     if (checkOut <= checkIn) checkOut = checkIn + 1;
