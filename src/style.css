@@ -425,3 +425,4 @@ body[data-view='map'] .map-wrap { display: flex; }
 .chip-check input { width: auto; margin: 0; }
 .chip-check:has(input:checked) { background: var(--primary-soft); border-color: #bcd0ff; }
 .is-mobile .sidebar { padding-bottom: 80px; }
+.expense b { white-space: nowrap; }

@@ -105,6 +105,11 @@ function start() {
           </div>
           <div id="moneySummary"></div>
           <div>
+            <div class="sub-title">🚆 交通費</div>
+            <p class="hint">點一段交通就能填交通方式和費用（也可以在看板上點交通旁邊的「＄」）。</p>
+            <div id="legList"></div>
+          </div>
+          <div>
             <div class="panel-head"><div class="sub-title">其他花費</div><button class="btn small" id="addExpense">＋ 新增</button></div>
             <p class="hint">餐費、網卡、保險這類不屬於景點的錢記在這裡。</p>
             <div id="expenseList"></div>
@@ -574,29 +579,58 @@ function locLine(p, cls) {
 }
 
 /** 某天的卡片，中間夾交通方式：前一晚住宿 → 景點… → 當晚住宿 */
-function dayListHTML(d, items, n) {
-  const fromStays = d > 0 ? lodgingsForNight(d - 1) : [];
-  const hasFrom = fromStays.length > 0 && items.length > 0;
-  const toStays = lodgingsForNight(d);
+/**
+ * 某天由上到下的順序：標記（出發點/住宿）、交通、景點卡片
+ * 看板和花費面板的交通清單共用這個邏輯
+ */
+function daySequence(d, items, n) {
   const t = state.trip;
-  const isStart = d === 0 && items.length > 0;
-  let html = hasFrom ? `<div class="stay-end">🏠 ${esc(fromStays.map((l) => l.name || '住宿').join('、'))} 出發</div>` : '';
-  if (isStart) {
-    html += `<div class="stay-end trip-end">🏁 行程開始</div>`;
-    html += legHTML(t.startTransport || '', 'data-trip="startTransport"', t.legCosts?.start);
+  const fromStays = d > 0 ? lodgingsForNight(d - 1) : [];
+  const toStays = lodgingsForNight(d);
+  const stayName = (list) => list.map((l) => l.name || '住宿').join('、');
+  const seq = [];
+  let prev = '';
+  if (d === 0) {
+    seq.push({ type: 'marker', cls: 'trip-end', text: '🏁 行程開始' });
+    prev = '出發地';
+    const next = items[0]?.title || (toStays.length ? stayName(toStays) : '第一站');
+    seq.push({ type: 'leg', mode: t.startTransport || '', attr: 'data-trip="startTransport"', ds: { trip: 'startTransport' }, money: t.legCosts?.start, label: `出發 → ${next}` });
+  } else if (fromStays.length && items.length) {
+    seq.push({ type: 'marker', cls: '', text: `🏠 ${stayName(fromStays)} 出發` });
+    prev = stayName(fromStays);
   }
   items.forEach((it, i) => {
-    if (i > 0 || (hasFrom && !isStart)) html += legHTML(it.transport || '', `data-item="${esc(it.id)}"`, it.leg);
-    html += cardHTML(it);
+    if (i > 0 || prev) {
+      if (!(d === 0 && i === 0)) {
+        seq.push({ type: 'leg', mode: it.transport || '', attr: `data-item="${esc(it.id)}"`, ds: { item: it.id }, money: it.leg, label: `${prev} → ${it.title || '景點'}` });
+      }
+    }
+    seq.push({ type: 'card', it });
+    prev = it.title || '景點';
   });
   if (toStays.length && items.length) {
-    html += legHTML(state.trip.toStay?.[d] || '', `data-stay-day="${d}"`, state.trip.legCosts?.[`stay-${d}`]);
-    html += `<div class="stay-end">🏠 ${esc(toStays.map((l) => l.name || '住宿').join('、'))}</div>`;
-  } else if (d === n - 1 && items.length) {
-    html += legHTML(t.endTransport || '', 'data-trip="endTransport"', t.legCosts?.end);
-    html += `<div class="stay-end trip-end">🏁 行程結束・回家</div>`;
+    seq.push({ type: 'leg', mode: t.toStay?.[d] || '', attr: `data-stay-day="${d}"`, ds: { stayDay: String(d) }, money: t.legCosts?.[`stay-${d}`], label: `${prev} → ${stayName(toStays)}` });
+    seq.push({ type: 'marker', cls: '', text: `🏠 ${stayName(toStays)}` });
+  } else if (d === 0 && toStays.length) {
+    seq.push({ type: 'marker', cls: '', text: `🏠 ${stayName(toStays)}` });
   }
-  return html;
+  if (!(toStays.length) && d === n - 1) {
+    seq.push({ type: 'leg', mode: t.endTransport || '', attr: 'data-trip="endTransport"', ds: { trip: 'endTransport' }, money: t.legCosts?.end, label: `${prev || (fromStays.length ? stayName(fromStays) : '最後一站')} → 回家` });
+    seq.push({ type: 'marker', cls: 'trip-end', text: '🏁 行程結束・回家' });
+  }
+  return seq;
+}
+
+function dayListHTML(d, items, n) {
+  return daySequence(d, items, n)
+    .map((x) =>
+      x.type === 'card'
+        ? cardHTML(x.it)
+        : x.type === 'leg'
+          ? legHTML(x.mode, x.attr, x.money)
+          : `<div class="stay-end ${x.cls}">${esc(x.text)}</div>`,
+    )
+    .join('');
 }
 
 function cardHTML(it) {
@@ -1224,6 +1258,21 @@ function renderMoney() {
     </div>
     <details class="money-days"><summary>每天小計</summary>${days}</details>`;
 
+  // 交通清單
+  const groups = itemsByDay();
+  let legRows = '';
+  for (let d = 0; d < n; d++) {
+    const legs = daySequence(d, groups.get(d), n).filter((x) => x.type === 'leg');
+    legs.forEach((x) => {
+      const tr = transportOf(x.mode);
+      const ds = Object.entries(x.ds).map(([k, v]) => `data-${k === 'stayDay' ? 'stay-day' : k}="${esc(v)}"`).join(' ');
+      legRows += `<div class="expense leg-row" ${ds}><div><div class="exp-title">${tr ? tr[1] + ' ' + tr[2] : '<span class="muted">未選交通方式</span>'}</div>
+        <div class="muted exp-sub">第 ${d + 1} 天・${esc(x.label)}${x.money?.paidBy ? `・${esc(x.money.paidBy)} 付` : ''}</div></div>
+        <b>${x.money?.cost > 0 ? f(x.money.cost) : '<span class="muted">＋ 填費用</span>'}</b></div>`;
+    });
+  }
+  panel.querySelector('#legList').innerHTML = legRows || '<p class="muted hint">先在看板加入景點，交通段就會出現在這裡。</p>';
+
   const exps = [...state.expenses].sort((a, b) => (a.day ?? -1) - (b.day ?? -1) || (a.createdAt || 0) - (b.createdAt || 0));
   panel.querySelector('#expenseList').innerHTML = exps.length
     ? exps
@@ -1268,6 +1317,10 @@ function bindMoney() {
     }
   });
   panel.querySelector('#addExpense').onclick = () => openExpenseDialog();
+  panel.querySelector('#legList').addEventListener('click', (e) => {
+    const row = e.target.closest('.leg-row');
+    if (row) openLegDialog(row.dataset);
+  });
   panel.querySelector('#expenseList').addEventListener('click', (e) => {
     const row = e.target.closest('[data-exp]');
     if (row) openExpenseDialog(state.expenses.find((x) => x.id === row.dataset.exp));
