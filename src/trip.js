@@ -205,12 +205,12 @@ function bindShell() {
   $('#addLodge').onclick = () => openLodgeDialog();
   $('#addPool').onclick = () => openItemDialog(null, -1);
   $('#poolList').addEventListener('click', (e) => {
-    if (e.target.closest('a, input')) return;
+    if (e.target.closest('a, input, select')) return;
     const card = e.target.closest('.item-card');
     if (card) openItemDialog(state.items.find((i) => i.id === card.dataset.id));
   });
   $('#lodgeList').addEventListener('click', (e) => {
-    if (e.target.closest('a, input')) return;
+    if (e.target.closest('a, input, select')) return;
     const card = e.target.closest('[data-lodge]');
     if (card) openLodgeDialog(state.lodgings.find((l) => l.id === card.dataset.lodge));
   });
@@ -222,7 +222,7 @@ function bindShell() {
 
   // 看板：點卡片編輯、點新增
   $('#board').addEventListener('click', (e) => {
-    if (e.target.closest('a, input')) return;
+    if (e.target.closest('a, input, select')) return;
     const add = e.target.closest('.add-item');
     if (add) return openItemDialog(null, Number(add.dataset.day));
     const card = e.target.closest('.item-card');
@@ -252,6 +252,25 @@ function bindShell() {
     it.time = input.value;
     store.update(tripId, 'items', id, { time: input.value });
   };
+  // 看板上的交通方式
+  app.addEventListener('change', (e) => {
+    const sel = e.target.closest?.('.leg-select');
+    if (!sel) return;
+    sel.parentElement.classList.toggle('set', !!sel.value);
+    if (sel.dataset.item) {
+      const it = state.items.find((i) => i.id === sel.dataset.item);
+      if (it) it.transport = sel.value;
+      store.update(tripId, 'items', sel.dataset.item, { transport: sel.value });
+    } else if (sel.dataset.trip) {
+      state.trip[sel.dataset.trip] = sel.value;
+      store.updateTrip(tripId, { [sel.dataset.trip]: sel.value });
+    } else if (sel.dataset.stayDay != null) {
+      const toStay = { ...(state.trip.toStay || {}), [sel.dataset.stayDay]: sel.value };
+      state.trip.toStay = toStay;
+      store.updateTrip(tripId, { toStay });
+    }
+  });
+
   // 24 小時制輸入：只收數字，打兩位數自動補冒號
   app.addEventListener('focusin', (e) => {
     if (e.target.matches?.('.time24')) e.target.dataset.prev = e.target.value;
@@ -311,6 +330,36 @@ function visibleDay() {
     if (Math.abs(c.getBoundingClientRect().left - left) < Math.abs(best.getBoundingClientRect().left - left)) best = c;
   }
   return best ? Number(best.dataset.day) : 0;
+}
+
+// ============================================================
+// 交通方式
+// ============================================================
+const TRANSPORTS = [
+  ['walk', '🚶', '步行'],
+  ['car', '🚗', '開車'],
+  ['taxi', '🚕', '計程車'],
+  ['scooter', '🛵', '機車'],
+  ['bike', '🚲', '腳踏車'],
+  ['bus', '🚌', '公車'],
+  ['metro', '🚇', '捷運／地鐵'],
+  ['train', '🚆', '火車'],
+  ['hsr', '🚄', '高鐵／新幹線'],
+  ['boat', '⛴️', '船'],
+  ['plane', '✈️', '飛機'],
+];
+const transportOf = (k) => TRANSPORTS.find((t) => t[0] === k);
+
+function transportOptions(selected, emptyLabel) {
+  return (
+    `<option value="">${emptyLabel}</option>` +
+    TRANSPORTS.map(([k, e, n]) => `<option value="${k}" ${k === selected ? 'selected' : ''}>${e} ${n}</option>`).join('')
+  );
+}
+
+/** 看板上兩個點之間的交通方式 */
+function legHTML(mode, attr) {
+  return `<div class="leg ${mode ? 'set' : ''}"><select class="leg-select" ${attr} aria-label="交通方式">${transportOptions(mode, '＋ 交通方式')}</select></div>`;
 }
 
 // ============================================================
@@ -458,7 +507,7 @@ function renderBoard() {
           <div class="col-count">${items.length} 個活動</div>
         </header>
         <div class="col-list" data-day="${d}">
-          ${items.map(cardHTML).join('')}
+          ${d < 0 ? items.map(cardHTML).join('') : dayListHTML(d, items, n)}
         </div>
         <button class="add-item" data-day="${d}">＋ 新增活動</button>
       </section>`;
@@ -487,6 +536,32 @@ function locLine(p, cls) {
   return `<div class="${cls}">📍 ${esc(name)}${url ? ` <a class="gmap" href="${esc(url)}" target="_blank" rel="noopener">Google 地圖 ↗</a>` : ''}</div>`;
 }
 
+/** 某天的卡片，中間夾交通方式：前一晚住宿 → 景點… → 當晚住宿 */
+function dayListHTML(d, items, n) {
+  const fromStays = d > 0 ? lodgingsForNight(d - 1) : [];
+  const hasFrom = fromStays.length > 0 && items.length > 0;
+  const toStays = lodgingsForNight(d);
+  const t = state.trip;
+  const isStart = d === 0 && items.length > 0;
+  let html = hasFrom ? `<div class="stay-end">🏠 ${esc(fromStays.map((l) => l.name || '住宿').join('、'))} 出發</div>` : '';
+  if (isStart) {
+    html += `<div class="stay-end trip-end">🏁 行程開始</div>`;
+    html += legHTML(t.startTransport || '', 'data-trip="startTransport"');
+  }
+  items.forEach((it, i) => {
+    if (i > 0 || (hasFrom && !isStart)) html += legHTML(it.transport || '', `data-item="${esc(it.id)}"`);
+    html += cardHTML(it);
+  });
+  if (toStays.length && items.length) {
+    html += legHTML(state.trip.toStay?.[d] || '', `data-stay-day="${d}"`);
+    html += `<div class="stay-end">🏠 ${esc(toStays.map((l) => l.name || '住宿').join('、'))}</div>`;
+  } else if (d === n - 1 && items.length) {
+    html += legHTML(t.endTransport || '', 'data-trip="endTransport"');
+    html += `<div class="stay-end trip-end">🏁 行程結束・回家</div>`;
+  }
+  return html;
+}
+
 function cardHTML(it) {
   return `
     <div class="item-card" data-id="${esc(it.id)}">
@@ -506,8 +581,9 @@ function setupSortable() {
   sortables = [...app.querySelectorAll('.col-list')].map((el) =>
     Sortable.create(el, {
       group: 'items',
+      draggable: '.item-card',
       animation: 160,
-      filter: 'a, input, .pool-empty',
+      filter: 'a, input, select, .pool-empty',
       preventOnFilter: false,
       ghostClass: 'drag-ghost',
       chosenClass: 'drag-chosen',
@@ -527,7 +603,7 @@ function setupSortable() {
         document.body.classList.remove('is-dragging');
         const id = evt.item.dataset.id;
         const day = Number(evt.to.dataset.day);
-        const siblings = [...evt.to.children];
+        const siblings = [...evt.to.children].filter((el) => el.classList.contains('item-card'));
         const idx = siblings.indexOf(evt.item);
         const orderOf = (el) => state.items.find((i) => i.id === el?.dataset.id)?.order ?? 0;
         const prev = siblings[idx - 1];
@@ -661,23 +737,26 @@ function drawRoute(d, pts, color) {
   const route = [];
   const from = stayPoint(d - 1);
   const to = stayPoint(d);
-  if (from) route.push([from.lat, from.lng]);
-  pts.forEach((p) => route.push([p.lat, p.lng]));
-  if (to) route.push([to.lat, to.lng]);
+  if (from) route.push({ ll: [from.lat, from.lng], mode: '' });
+  pts.forEach((p) => route.push({ ll: [p.lat, p.lng], mode: p.transport || '' }));
+  if (to && pts.length) route.push({ ll: [to.lat, to.lng], mode: state.trip.toStay?.[d] || '' });
   // 去掉連續重複的點
-  const path = route.filter((pt, i) => i === 0 || pt[0] !== route[i - 1][0] || pt[1] !== route[i - 1][1]);
+  const path = route.filter((pt, i) => i === 0 || pt.ll[0] !== route[i - 1].ll[0] || pt.ll[1] !== route[i - 1].ll[1]);
   if (path.length < 2) return;
-  L.polyline(path, { color, weight: 4, opacity: 0.75 }).addTo(mapLayer);
+  L.polyline(path.map((p) => p.ll), { color, weight: 4, opacity: 0.75 }).addTo(mapLayer);
   for (let i = 0; i < path.length - 1; i++) {
-    const a = map.project(L.latLng(path[i]), 10);
-    const b = map.project(L.latLng(path[i + 1]), 10);
+    const p1 = path[i].ll;
+    const p2 = path[i + 1].ll;
+    const a = map.project(L.latLng(p1), 10);
+    const b = map.project(L.latLng(p2), 10);
     const deg = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
     // 放在 45% 的位置，來回同一段路時兩個箭頭才不會疊在一起
     const t = 0.45;
-    const mid = L.latLng(path[i][0] + (path[i + 1][0] - path[i][0]) * t, path[i][1] + (path[i + 1][1] - path[i][1]) * t);
+    const mid = L.latLng(p1[0] + (p2[0] - p1[0]) * t, p1[1] + (p2[1] - p1[1]) * t);
+    const tr = transportOf(path[i + 1].mode);
     const icon = L.divIcon({
       className: 'arrow-wrap',
-      html: `<svg class="route-arrow" viewBox="0 0 20 20" style="transform:rotate(${deg}deg)"><path d="M4 3 L17 10 L4 17 L7 10 Z" fill="${color}" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>`,
+      html: `<svg class="route-arrow" viewBox="0 0 20 20" style="transform:rotate(${deg}deg)"><path d="M4 3 L17 10 L4 17 L7 10 Z" fill="${color}" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>${tr ? `<span class="leg-badge" style="--c:${color}" title="${tr[2]}">${tr[1]}</span>` : ''}`,
       iconSize: [26, 26],
       iconAnchor: [13, 13],
     });
@@ -833,6 +912,7 @@ function itemDialogHTML() {
         <label>哪一天<select name="day"></select></label>
         <label>時間（24 小時制）<input name="time" class="time24" type="text" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="例如 14:30" /></label>
       </div>
+      <label>交通方式（怎麼到這裡）<select name="transport"></select></label>
       ${locationFieldHTML('item')}
       <label>備註<textarea name="note" rows="3" placeholder="門票、交通方式、注意事項…"></textarea></label>
       <div class="dlg-actions">
@@ -869,6 +949,7 @@ function bindItemDialog() {
     const data = {
       title: String(fd.get('title')).trim(),
       time: normTime(fd.get('time'), editingItem?.time || ''),
+      transport: String(fd.get('transport') || ''),
       note: String(fd.get('note') || '').trim(),
       day,
       address: loc?.address || '',
@@ -912,6 +993,7 @@ function openItemDialog(item, defaultDay = 0) {
   form.day.innerHTML = dayOptions(day);
   form.title.value = item?.title || '';
   form.time.value = item?.time || '';
+  form.transport.innerHTML = transportOptions(item?.transport || '', '未設定');
   form.note.value = item?.note || '';
   itemLoc.set(item);
   dlg.showModal();
