@@ -48,7 +48,7 @@ function makeFirebaseStore() {
     async deleteTrip(id) {
       const { f, db } = await fs();
       const batch = f.writeBatch(db);
-      for (const coll of ['items', 'lodgings']) {
+      for (const coll of ['items', 'lodgings', 'expenses']) {
         const snap = await f.getDocs(f.collection(db, 'trips', id, coll));
         snap.docs.forEach((d) => batch.delete(d.ref));
       }
@@ -98,7 +98,7 @@ function makeLocalStore() {
   };
   const newId = () => Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
   const meta = (t) => {
-    const { items, lodgings, ...rest } = t;
+    const { items, lodgings, expenses, ...rest } = t;
     return rest;
   };
 
@@ -112,7 +112,7 @@ function makeLocalStore() {
     async createTrip(data) {
       const d = load();
       const id = newId();
-      d.trips[id] = { ...data, id, createdAt: Date.now(), items: {}, lodgings: {} };
+      d.trips[id] = { ...data, id, createdAt: Date.now(), items: {}, lodgings: {}, expenses: {} };
       save(d);
       return id;
     },
@@ -135,7 +135,7 @@ function makeLocalStore() {
     async add(tripId, coll, data) {
       const d = load();
       const id = newId();
-      d.trips[tripId][coll][id] = { ...data, id };
+      (d.trips[tripId][coll] ||= {})[id] = { ...data, id };
       save(d);
       return id;
     },

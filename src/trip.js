@@ -3,6 +3,7 @@ import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 import Sortable from 'sortablejs';
 import { store } from './store.js';
+import { CURRENCIES, fmtMoney, settle, moneyFieldHTML, fillMoneyField, readMoneyField } from './money.js';
 import {
   initDevice, isMobile, esc, toast, copyText, demoBanner, geocode,
   tripDays, dayLabel, nightLabel, tripDateSummary, dayColor, parseDate, addDays, toISO, daysBetween,
@@ -16,16 +17,17 @@ const state = {
   trip: null,
   items: [],
   lodgings: [],
+  expenses: [],
   view: 'board', // board | map | stay | dates（後兩個只在手機版用到）
   mapFilter: 'all',
   dragging: false,
   pendingRender: false,
-  loaded: { trip: false, items: false, lodgings: false },
+  loaded: { trip: false, items: false, lodgings: false, expenses: false },
 };
 
 demoBanner();
 initDevice(() => {
-  if (!isMobile() && (state.view === 'stay' || state.view === 'dates')) state.view = 'board';
+  if (!isMobile() && ['stay', 'dates', 'money'].includes(state.view)) state.view = 'board';
   applyView();
   renderAll();
 });
@@ -87,6 +89,28 @@ function start() {
           </div>
           <div id="lodgeList"></div>
         </section>
+
+        <section class="panel" id="moneyPanel">
+          <div class="panel-head">
+            <h3>💰 花費與分帳</h3>
+            <select id="currency" class="currency-select" aria-label="幣別"></select>
+          </div>
+          <div>
+            <div class="sub-title">一起去的人</div>
+            <div class="member-list" id="memberList"></div>
+            <form class="member-add" id="memberAdd">
+              <input name="m" placeholder="輸入名字" autocomplete="off" />
+              <button class="btn small">＋ 加入</button>
+            </form>
+          </div>
+          <div id="moneySummary"></div>
+          <div>
+            <div class="panel-head"><div class="sub-title">其他花費</div><button class="btn small" id="addExpense">＋ 新增</button></div>
+            <p class="hint">餐費、網卡、保險這類不屬於景點的錢記在這裡。</p>
+            <div id="expenseList"></div>
+          </div>
+          <div id="settleBox"></div>
+        </section>
       </aside>
 
       <main class="content">
@@ -107,6 +131,7 @@ function start() {
       <button data-view="map"><span>🗺️</span>地圖</button>
       <button data-view="stay"><span>🏨</span>住宿</button>
       <button data-view="dates"><span>📅</span>日期</button>
+      <button data-view="money"><span>💰</span>花費</button>
     </nav>
 
     ${itemDialogHTML()}
@@ -133,6 +158,11 @@ function start() {
   store.watchCollection(tripId, 'lodgings', (list) => {
     state.lodgings = list;
     state.loaded.lodgings = true;
+    renderAll();
+  });
+  store.watchCollection(tripId, 'expenses', (list) => {
+    state.expenses = list;
+    state.loaded.expenses = true;
     renderAll();
   });
 }
@@ -222,6 +252,8 @@ function bindShell() {
 
   // 看板：點卡片編輯、點新增
   $('#board').addEventListener('click', (e) => {
+    const lc = e.target.closest('.leg-cost');
+    if (lc) return openLegDialog(lc.dataset);
     if (e.target.closest('a, input, select')) return;
     const add = e.target.closest('.add-item');
     if (add) return openItemDialog(null, Number(add.dataset.day));
@@ -300,6 +332,7 @@ function bindShell() {
 
   bindItemDialog();
   bindLodgeDialog();
+  bindMoney();
 }
 
 function setView(v) {
@@ -358,8 +391,9 @@ function transportOptions(selected, emptyLabel) {
 }
 
 /** 看板上兩個點之間的交通方式 */
-function legHTML(mode, attr) {
-  return `<div class="leg ${mode ? 'set' : ''}"><select class="leg-select" ${attr} aria-label="交通方式">${transportOptions(mode, '＋ 交通方式')}</select></div>`;
+function legHTML(mode, attr, leg) {
+  const cost = leg?.cost > 0;
+  return `<div class="leg ${mode ? 'set' : ''}"><select class="leg-select" ${attr} aria-label="交通方式">${transportOptions(mode, '＋ 交通方式')}</select><button type="button" class="leg-cost ${cost ? 'set' : ''}" ${attr} title="交通費">${cost ? esc(fmtMoney(leg.cost, state.trip.currency)) : '＄'}</button></div>`;
 }
 
 // ============================================================
@@ -394,10 +428,11 @@ function nextOrder(day) {
 // 畫面
 // ============================================================
 function renderAll() {
-  if (!state.trip || !state.loaded.items || !state.loaded.lodgings) return;
+  if (!state.trip || !state.loaded.items || !state.loaded.lodgings || !state.loaded.expenses) return;
   renderHeader();
   renderDates();
   renderLodges();
+  renderMoney();
   if (state.dragging || editingTime()) state.pendingRender = true;
   else renderBoard();
   if (map) renderMap(false);
@@ -471,6 +506,7 @@ function renderLodges() {
         <div class="lodge-dates">${esc(nightLabel(t, ci))} 入住 → ${esc(t.dateMode === 'fixed' ? nightLabel(t, co) : out)} 退房・${nights} 晚</div>
         ${locLine(l, 'lodge-addr muted')}
         ${l.lat == null && !l.mapUrl ? '<div class="lodge-addr warn">尚未設定地點</div>' : ''}
+        ${l.cost > 0 ? `<div class="item-cost">💰 ${esc(fmtMoney(l.cost, t.currency))}${l.paidBy ? `・${esc(l.paidBy)} 付` : ''}</div>` : ''}
       </div>`;
     })
     .join('');
@@ -489,6 +525,7 @@ function renderBoard() {
   const groups = itemsByDay();
   const board = app.querySelector('#board');
   const scrollLeft = board.scrollLeft;
+  const dayTotals = costSummary().perDay;
 
   const cols = [];
   for (let d = 0; d < n; d++) cols.push(d);
@@ -504,7 +541,7 @@ function renderBoard() {
         <header class="col-head">
           <div class="col-title">${esc(title)}${sub ? `<span class="col-sub">${esc(sub)}</span>` : ''}</div>
           ${d >= 0 && (stays.length || d < n - 1) ? `<div class="col-stay">${stays.length ? stays.map((s) => '🏠 ' + esc(s.name || '住宿')).join('<br>') : '<span class="muted">🌙 尚未安排住宿</span>'}</div>` : ''}
-          <div class="col-count">${items.length} 個活動</div>
+          <div class="col-count">${items.length} 個活動${d >= 0 && dayTotals[d] > 0 ? `<span class="col-cost">💰 ${esc(fmtMoney(dayTotals[d], t.currency))}</span>` : ''}</div>
         </header>
         <div class="col-list" data-day="${d}">
           ${d < 0 ? items.map(cardHTML).join('') : dayListHTML(d, items, n)}
@@ -546,17 +583,17 @@ function dayListHTML(d, items, n) {
   let html = hasFrom ? `<div class="stay-end">🏠 ${esc(fromStays.map((l) => l.name || '住宿').join('、'))} 出發</div>` : '';
   if (isStart) {
     html += `<div class="stay-end trip-end">🏁 行程開始</div>`;
-    html += legHTML(t.startTransport || '', 'data-trip="startTransport"');
+    html += legHTML(t.startTransport || '', 'data-trip="startTransport"', t.legCosts?.start);
   }
   items.forEach((it, i) => {
-    if (i > 0 || (hasFrom && !isStart)) html += legHTML(it.transport || '', `data-item="${esc(it.id)}"`);
+    if (i > 0 || (hasFrom && !isStart)) html += legHTML(it.transport || '', `data-item="${esc(it.id)}"`, it.leg);
     html += cardHTML(it);
   });
   if (toStays.length && items.length) {
-    html += legHTML(state.trip.toStay?.[d] || '', `data-stay-day="${d}"`);
+    html += legHTML(state.trip.toStay?.[d] || '', `data-stay-day="${d}"`, state.trip.legCosts?.[`stay-${d}`]);
     html += `<div class="stay-end">🏠 ${esc(toStays.map((l) => l.name || '住宿').join('、'))}</div>`;
   } else if (d === n - 1 && items.length) {
-    html += legHTML(t.endTransport || '', 'data-trip="endTransport"');
+    html += legHTML(t.endTransport || '', 'data-trip="endTransport"', t.legCosts?.end);
     html += `<div class="stay-end trip-end">🏁 行程結束・回家</div>`;
   }
   return html;
@@ -570,6 +607,7 @@ function cardHTML(it) {
         <input class="item-time-input time24" type="text" inputmode="numeric" maxlength="5" autocomplete="off" value="${esc(it.time || '')}" aria-label="時間（24 小時制）" />
       </div>
       ${locLine(it, 'item-addr') || '<div class="item-addr warn">尚未設定地點</div>'}
+      ${it.cost > 0 ? `<div class="item-cost">💰 ${esc(fmtMoney(it.cost, state.trip.currency))}${it.paidBy ? `・${esc(it.paidBy)} 付` : ''}</div>` : ''}
       ${it.note ? `<div class="item-note">${esc(it.note)}</div>` : ''}
     </div>`;
 }
@@ -914,6 +952,7 @@ function itemDialogHTML() {
       </div>
       <label>交通方式（怎麼到這裡）<select name="transport"></select></label>
       ${locationFieldHTML('item')}
+      ${moneyFieldHTML('花費（門票、餐費…）')}
       <label>備註<textarea name="note" rows="3" placeholder="門票、交通方式、注意事項…"></textarea></label>
       <div class="dlg-actions">
         <button type="button" class="btn danger ghost" data-act="delete">刪除</button>
@@ -951,6 +990,7 @@ function bindItemDialog() {
       time: normTime(fd.get('time'), editingItem?.time || ''),
       transport: String(fd.get('transport') || ''),
       note: String(fd.get('note') || '').trim(),
+      ...readMoneyField(form, members()),
       day,
       address: loc?.address || '',
       lat: loc?.lat ?? null,
@@ -995,6 +1035,7 @@ function openItemDialog(item, defaultDay = 0) {
   form.time.value = item?.time || '';
   form.transport.innerHTML = transportOptions(item?.transport || '', '未設定');
   form.note.value = item?.note || '';
+  fillMoneyField(form, item, members());
   itemLoc.set(item);
   dlg.showModal();
   if (!item && !isMobile()) form.title.focus();
@@ -1014,6 +1055,7 @@ function lodgeDialogHTML() {
         <label>退房<select name="checkOut"></select></label>
       </div>
       ${locationFieldHTML('lodge')}
+      ${moneyFieldHTML('住宿總價')}
       <label>備註<textarea name="note" rows="3" placeholder="訂房代號、入住時間、聯絡電話…"></textarea></label>
       <div class="dlg-actions">
         <button type="button" class="btn danger ghost" data-act="delete">刪除</button>
@@ -1055,6 +1097,7 @@ function bindLodgeDialog() {
     const data = {
       name: String(fd.get('name')).trim(),
       note: String(fd.get('note') || '').trim(),
+      ...readMoneyField(form, members()),
       checkIn,
       checkOut,
       address: loc?.address || '',
@@ -1094,7 +1137,250 @@ function openLodgeDialog(lodge) {
   form.checkOut.value = String(Math.min(Math.max(co, ci + 1), n));
   form.name.value = lodge?.name || '';
   form.note.value = lodge?.note || '';
+  fillMoneyField(form, lodge, members());
   lodgeLoc.set(lodge);
   dlg.showModal();
   if (!lodge && !isMobile()) form.name.focus();
+}
+
+// ============================================================
+// 花費與分帳
+// ============================================================
+const members = () => (Array.isArray(state.trip?.members) ? state.trip.members : []);
+
+/** 列出所有花費（用來算總額和分帳） */
+function allEntries() {
+  const t = state.trip;
+  const n = tripDays(t);
+  const out = [];
+  const push = (e, title, kind, day) => {
+    if (e && e.cost > 0) out.push({ title, kind, day, cost: Number(e.cost), paidBy: e.paidBy || '', split: e.split || null });
+  };
+  for (const it of state.items) {
+    const day = normDay(it, n);
+    push(it, it.title || '景點', 'spot', day);
+    const tr = transportOf(it.transport);
+    push(it.leg, `${tr ? tr[1] + ' ' : ''}到 ${it.title || '景點'}`, 'transport', day);
+  }
+  for (const l of state.lodgings) push(l, `🏠 ${l.name || '住宿'}`, 'stay', null);
+  const lc = t.legCosts || {};
+  push(lc.start, '🏁 出發交通', 'transport', 0);
+  push(lc.end, '🏁 回家交通', 'transport', n - 1);
+  for (let d = 0; d < n; d++) push(lc[`stay-${d}`], `第 ${d + 1} 天回住宿`, 'transport', d);
+  for (const x of state.expenses) push(x, x.title || '其他花費', 'other', Number.isInteger(x.day) && x.day < n ? x.day : -1);
+  return out;
+}
+
+function costSummary() {
+  const t = state.trip;
+  const n = tripDays(t);
+  const perDay = Array(n).fill(0);
+  const byKind = { spot: 0, transport: 0, stay: 0, other: 0 };
+  let total = 0;
+  for (const e of allEntries()) {
+    total += e.cost;
+    byKind[e.kind] += e.cost;
+    if (e.day >= 0 && e.day < n) perDay[e.day] += e.cost;
+  }
+  // 住宿依晚數平均分到每天
+  for (const l of state.lodgings) {
+    if (!(l.cost > 0)) continue;
+    const ci = Number(l.checkIn ?? 0);
+    const co = Math.max(ci + 1, Number(l.checkOut ?? ci + 1));
+    const per = l.cost / (co - ci);
+    for (let d = ci; d < co; d++) if (d < n) perDay[d] += per;
+  }
+  return { total, perDay, byKind };
+}
+
+function renderMoney() {
+  const t = state.trip;
+  const cur = t.currency || 'TWD';
+  const m = members();
+  const panel = app.querySelector('#moneyPanel');
+  const curSel = panel.querySelector('#currency');
+  if (document.activeElement !== curSel) {
+    curSel.innerHTML = CURRENCIES.map(([k, sym, name]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${name} ${sym.trim()}</option>`).join('');
+  }
+  panel.querySelector('#memberList').innerHTML = m.length
+    ? m.map((name) => `<span class="member">${esc(name)}<button type="button" data-remove="${esc(name)}" aria-label="移除">×</button></span>`).join('')
+    : '<span class="muted hint">還沒有成員，加入一起去的人才能分帳。</span>';
+
+  const { total, perDay, byKind } = costSummary();
+  const f = (v) => esc(fmtMoney(v, cur));
+  const n = tripDays(t);
+  let days = '';
+  for (let d = 0; d < n; d++) {
+    const { title, sub } = dayLabel(t, d);
+    days += `<div class="money-row"><span><i style="background:${dayColor(d)}"></i>${title}${sub ? ' ' + sub : ''}</span><b>${f(perDay[d])}</b></div>`;
+  }
+  panel.querySelector('#moneySummary').innerHTML = `
+    <div class="money-total"><span>整趟總花費</span><strong>${f(total)}</strong>${m.length ? `<small>平均每人 ${f(total / m.length)}</small>` : ''}</div>
+    <div class="money-kinds">
+      <div><span>🎟️ 景點</span><b>${f(byKind.spot)}</b></div>
+      <div><span>🚆 交通</span><b>${f(byKind.transport)}</b></div>
+      <div><span>🏨 住宿</span><b>${f(byKind.stay)}</b></div>
+      <div><span>🧾 其他</span><b>${f(byKind.other)}</b></div>
+    </div>
+    <details class="money-days"><summary>每天小計</summary>${days}</details>`;
+
+  const exps = [...state.expenses].sort((a, b) => (a.day ?? -1) - (b.day ?? -1) || (a.createdAt || 0) - (b.createdAt || 0));
+  panel.querySelector('#expenseList').innerHTML = exps.length
+    ? exps
+        .map(
+          (x) => `<div class="expense" data-exp="${esc(x.id)}"><div><div class="exp-title">${esc(x.title || '其他花費')}</div>
+            <div class="muted exp-sub">${Number.isInteger(x.day) && x.day >= 0 ? `第 ${x.day + 1} 天・` : ''}${x.paidBy ? esc(x.paidBy) + ' 付' : '還沒填誰付'}</div></div>
+            <b>${f(x.cost || 0)}</b></div>`,
+        )
+        .join('')
+    : '';
+
+  const { rows, transfers, unpaid } = settle(allEntries(), m);
+  panel.querySelector('#settleBox').innerHTML = m.length
+    ? `<div class="sub-title">分帳結果</div>
+      <table class="settle-table"><thead><tr><th></th><th>先付</th><th>應分攤</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${f(r.paid)}</td><td>${f(r.share)}</td></tr>`).join('')}
+      </tbody></table>
+      <div class="transfers">${
+        transfers.length
+          ? transfers.map((x) => `<div class="transfer"><b>${esc(x.from)}</b> → <b>${esc(x.to)}</b><span>${f(x.amount)}</span></div>`).join('')
+          : '<div class="muted hint">目前不用互相給錢。</div>'
+      }</div>
+      ${unpaid ? `<p class="warn hint">有 ${unpaid} 筆花費還沒填誰付，沒算進分帳。</p>` : ''}`
+    : '';
+}
+
+function bindMoney() {
+  const panel = app.querySelector('#moneyPanel');
+  panel.querySelector('#currency').addEventListener('change', (e) => store.updateTrip(tripId, { currency: e.target.value }));
+  panel.querySelector('#memberAdd').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = e.target.m.value.trim();
+    if (!name) return;
+    if (members().includes(name)) return toast('已經有這個人了');
+    e.target.reset();
+    store.updateTrip(tripId, { members: [...members(), name] });
+  });
+  panel.querySelector('#memberList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-remove]');
+    if (b && confirm(`把「${b.dataset.remove}」移出成員？已記錄的花費不會刪除。`)) {
+      store.updateTrip(tripId, { members: members().filter((n) => n !== b.dataset.remove) });
+    }
+  });
+  panel.querySelector('#addExpense').onclick = () => openExpenseDialog();
+  panel.querySelector('#expenseList').addEventListener('click', (e) => {
+    const row = e.target.closest('[data-exp]');
+    if (row) openExpenseDialog(state.expenses.find((x) => x.id === row.dataset.exp));
+  });
+
+  document.body.insertAdjacentHTML('beforeend', `
+    <dialog id="expDlg" class="dlg"><form method="dialog" class="dlg-form">
+      <h2 class="dlg-title">其他花費</h2>
+      <label>項目<input name="title" required placeholder="例如：晚餐、網卡、保險" /></label>
+      <label>哪一天<select name="day"></select></label>
+      ${moneyFieldHTML('金額')}
+      <div class="dlg-actions">
+        <button type="button" class="btn danger ghost" data-act="delete">刪除</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn ghost" data-act="cancel">取消</button>
+        <button type="submit" class="btn primary">儲存</button>
+      </div>
+    </form></dialog>
+    <dialog id="legDlg" class="dlg"><form method="dialog" class="dlg-form">
+      <h2 class="dlg-title">交通費</h2>
+      <label>交通方式<select name="mode"></select></label>
+      ${moneyFieldHTML('交通費')}
+      <div class="dlg-actions">
+        <div class="spacer"></div>
+        <button type="button" class="btn ghost" data-act="cancel">取消</button>
+        <button type="submit" class="btn primary">儲存</button>
+      </div>
+    </form></dialog>`);
+
+  const exp = document.getElementById('expDlg');
+  const ef = exp.querySelector('form');
+  exp.querySelector('[data-act="cancel"]').onclick = () => exp.close();
+  exp.querySelector('[data-act="delete"]').onclick = async () => {
+    if (editingExp && confirm(`刪除「${editingExp.title || '這筆花費'}」？`)) {
+      await store.remove(tripId, 'expenses', editingExp.id);
+      exp.close();
+    }
+  };
+  ef.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const title = ef.title.value.trim();
+    if (!title) return;
+    const data = { title, day: Number(ef.day.value), ...readMoneyField(ef, members()) };
+    exp.close();
+    if (editingExp) await store.update(tripId, 'expenses', editingExp.id, data);
+    else await store.add(tripId, 'expenses', { ...data, createdAt: Date.now() });
+  });
+
+  const leg = document.getElementById('legDlg');
+  const lf = leg.querySelector('form');
+  leg.querySelector('[data-act="cancel"]').onclick = () => leg.close();
+  lf.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const money = readMoneyField(lf, members());
+    const mode = lf.mode.value;
+    const target = editingLeg;
+    leg.close();
+    if (target.item) {
+      await store.update(tripId, 'items', target.item, { transport: mode, leg: money });
+    } else {
+      const key = target.trip === 'startTransport' ? 'start' : target.trip === 'endTransport' ? 'end' : `stay-${target.stayDay}`;
+      const patch = { legCosts: { ...(state.trip.legCosts || {}), [key]: money } };
+      if (target.trip) patch[target.trip] = mode;
+      else patch.toStay = { ...(state.trip.toStay || {}), [target.stayDay]: mode };
+      await store.updateTrip(tripId, patch);
+    }
+  });
+}
+
+let editingExp = null;
+let editingLeg = null;
+
+function openExpenseDialog(x) {
+  editingExp = x || null;
+  const dlg = document.getElementById('expDlg');
+  const form = dlg.querySelector('form');
+  form.reset();
+  dlg.querySelector('.dlg-title').textContent = x ? '編輯花費' : '新增花費';
+  dlg.querySelector('[data-act="delete"]').hidden = !x;
+  form.title.value = x?.title || '';
+  const t = state.trip;
+  const n = tripDays(t);
+  const sel = Number.isInteger(x?.day) ? x.day : -1;
+  let opts = `<option value="-1">不分天</option>`;
+  for (let d = 0; d < n; d++) {
+    const { title, sub } = dayLabel(t, d);
+    opts += `<option value="${d}" ${d === sel ? 'selected' : ''}>${title}${sub ? ' ' + sub : ''}</option>`;
+  }
+  form.day.innerHTML = opts;
+  fillMoneyField(form, x, members());
+  dlg.showModal();
+}
+
+function openLegDialog(ds) {
+  const t = state.trip;
+  editingLeg = { item: ds.item, trip: ds.trip, stayDay: ds.stayDay };
+  let mode = '';
+  let money = null;
+  if (ds.item) {
+    const it = state.items.find((i) => i.id === ds.item);
+    mode = it?.transport || '';
+    money = it?.leg;
+  } else if (ds.trip) {
+    mode = t[ds.trip] || '';
+    money = t.legCosts?.[ds.trip === 'startTransport' ? 'start' : 'end'];
+  } else {
+    mode = t.toStay?.[ds.stayDay] || '';
+    money = t.legCosts?.[`stay-${ds.stayDay}`];
+  }
+  const dlg = document.getElementById('legDlg');
+  const form = dlg.querySelector('form');
+  form.reset();
+  form.mode.innerHTML = transportOptions(mode, '未設定');
+  fillMoneyField(form, money, members());
+  dlg.showModal();
 }
