@@ -257,7 +257,7 @@ function bindShell() {
 
   // 看板：點卡片編輯、點新增
   $('#board').addEventListener('click', (e) => {
-    const lc = e.target.closest('.leg-cost');
+    const lc = e.target.closest('.leg-cost, .leg-detail');
     if (lc) return openLegDialog(lc.dataset);
     if (e.target.closest('a, input, select')) return;
     const add = e.target.closest('.add-item');
@@ -309,10 +309,10 @@ function bindShell() {
   });
 
   // 24 小時制輸入：只收數字，打兩位數自動補冒號
-  app.addEventListener('focusin', (e) => {
+  document.addEventListener('focusin', (e) => {
     if (e.target.matches?.('.time24')) e.target.dataset.prev = e.target.value;
   });
-  app.addEventListener('input', (e) => {
+  document.addEventListener('input', (e) => {
     const el = e.target;
     if (!el.matches?.('.time24')) return;
     const digits = el.value.replace(/\D/g, '').slice(0, 4);
@@ -321,7 +321,7 @@ function bindShell() {
   app.addEventListener('keydown', (e) => {
     if (e.target.matches?.('.item-time-input') && e.key === 'Enter') e.target.blur();
   });
-  app.addEventListener('change', (e) => {
+  document.addEventListener('change', (e) => {
     if (e.target.matches?.('.time24:not(.item-time-input)')) e.target.value = normTime(e.target.value, e.target.dataset.prev ?? '');
   });
   app.addEventListener('focusout', (e) => {
@@ -396,9 +396,18 @@ function transportOptions(selected, emptyLabel) {
 }
 
 /** 看板上兩個點之間的交通方式 */
-function legHTML(mode, attr, leg) {
+/** 交通段的細節文字：台北車站 08:10 → 台南車站 09:30 */
+function legDetail(leg) {
+  if (!leg || !(leg.from || leg.to || leg.depart || leg.arrive)) return '';
+  const side = (place, time) => [place, time].filter(Boolean).join(' ');
+  return `${side(leg.from, leg.depart) || '？'} → ${side(leg.to, leg.arrive) || '？'}`;
+}
+
+function legHTML(mode, attr, leg, label = '') {
   const cost = leg?.cost > 0;
-  return `<div class="leg ${mode ? 'set' : ''}"><select class="leg-select" ${attr} aria-label="交通方式">${transportOptions(mode, '＋ 交通方式')}</select><button type="button" class="leg-cost ${cost ? 'set' : ''}" ${attr} title="交通費">${cost ? esc(fmtMoney(leg.cost, state.trip.currency)) : '＄'}</button></div>`;
+  const detail = legDetail(leg);
+  const def = `data-def="${esc(label)}"`;
+  return `<div class="leg ${mode ? 'set' : ''}"><select class="leg-select" ${attr} aria-label="交通方式">${transportOptions(mode, '＋ 交通方式')}</select><button type="button" class="leg-cost ${cost ? 'set' : ''}" ${attr} ${def} title="時間、地點、費用">${cost ? esc(fmtMoney(leg.cost, state.trip.currency)) : '＄ 🕒'}</button>${detail ? `<button type="button" class="leg-detail" ${attr} ${def}>${esc(detail)}</button>` : ''}</div>`;
 }
 
 // ============================================================
@@ -627,7 +636,7 @@ function dayListHTML(d, items, n) {
       x.type === 'card'
         ? cardHTML(x.it)
         : x.type === 'leg'
-          ? legHTML(x.mode, x.attr, x.money)
+          ? legHTML(x.mode, x.attr, x.money, x.label)
           : `<div class="stay-end ${x.cls}">${esc(x.text)}</div>`,
     )
     .join('');
@@ -1266,8 +1275,8 @@ function renderMoney() {
     legs.forEach((x) => {
       const tr = transportOf(x.mode);
       const ds = Object.entries(x.ds).map(([k, v]) => `data-${k === 'stayDay' ? 'stay-day' : k}="${esc(v)}"`).join(' ');
-      legRows += `<div class="expense leg-row" ${ds}><div><div class="exp-title">${tr ? tr[1] + ' ' + tr[2] : '<span class="muted">未選交通方式</span>'}</div>
-        <div class="muted exp-sub">第 ${d + 1} 天・${esc(x.label)}${x.money?.paidBy ? `・${esc(x.money.paidBy)} 付` : ''}</div></div>
+      legRows += `<div class="expense leg-row" ${ds} data-def="${esc(x.label)}"><div><div class="exp-title">${tr ? tr[1] + ' ' + tr[2] : '<span class="muted">未選交通方式</span>'}</div>
+        <div class="muted exp-sub">第 ${d + 1} 天・${esc(legDetail(x.money) || x.label)}${x.money?.paidBy ? `・${esc(x.money.paidBy)} 付` : ''}</div></div>
         <b>${x.money?.cost > 0 ? f(x.money.cost) : '<span class="muted">＋ 填費用</span>'}</b></div>`;
     });
   }
@@ -1340,8 +1349,16 @@ function bindMoney() {
       </div>
     </form></dialog>
     <dialog id="legDlg" class="dlg"><form method="dialog" class="dlg-form">
-      <h2 class="dlg-title">交通費</h2>
+      <h2 class="dlg-title">交通</h2>
       <label>交通方式<select name="mode"></select></label>
+      <div class="row">
+        <label>從哪裡<input name="from" autocomplete="off" /></label>
+        <label>到哪裡<input name="to" autocomplete="off" /></label>
+      </div>
+      <div class="row">
+        <label>出發時間<input name="depart" class="time24" type="text" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="例如 08:10" /></label>
+        <label>抵達時間<input name="arrive" class="time24" type="text" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="例如 09:30" /></label>
+      </div>
       ${moneyFieldHTML('交通費')}
       <div class="dlg-actions">
         <div class="spacer"></div>
@@ -1374,7 +1391,13 @@ function bindMoney() {
   leg.querySelector('[data-act="cancel"]').onclick = () => leg.close();
   lf.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const money = readMoneyField(lf, members());
+    const money = {
+      ...readMoneyField(lf, members()),
+      from: lf.from.value.trim(),
+      to: lf.to.value.trim(),
+      depart: normTime(lf.depart.value, editingLeg.prev?.depart || ''),
+      arrive: normTime(lf.arrive.value, editingLeg.prev?.arrive || ''),
+    };
     const mode = lf.mode.value;
     const target = editingLeg;
     leg.close();
@@ -1434,6 +1457,17 @@ function openLegDialog(ds) {
   const form = dlg.querySelector('form');
   form.reset();
   form.mode.innerHTML = transportOptions(mode, '未設定');
+  editingLeg.prev = money || null;
+  const [defFrom = '', defTo = ''] = String(ds.def || '').split(' → ');
+  form.from.value = money?.from ?? '';
+  form.to.value = money?.to ?? '';
+  // 沒填過就先帶入前後的地點，可以直接改
+  if (!money?.from && defFrom && defFrom !== '出發') form.from.value = defFrom;
+  if (!money?.to && defTo && defTo !== '回家') form.to.value = defTo;
+  form.from.placeholder = defFrom || '例如 台北車站';
+  form.to.placeholder = defTo || '例如 台南車站';
+  form.depart.value = money?.depart || '';
+  form.arrive.value = money?.arrive || '';
   fillMoneyField(form, money, members());
   dlg.showModal();
 }
